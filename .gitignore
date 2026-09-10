@@ -1,0 +1,37 @@
+# Secrets and local configuration
+.env
+config.yaml
+
+# Python and test artifacts
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# IDE and OS files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Runtime output and diagnostics
+reports/*
+!reports/.gitkeep
+logs/*
+!logs/.gitkeep
+.cache/
+*.log
+*.tmp
+
+# Local browser and test output
+playwright-report/
+test-results/
+
+# Generated browser and spreadsheet files
+*.xlsx
+*.xls
+*.html
+*.png

@@ -1,0 +1,17 @@
+[Unit]
+Description=Travel Parser Telegram Bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=travelparser
+WorkingDirectory=/opt/travel-parser
+EnvironmentFile=/opt/travel-parser/.env
+ExecStart=/opt/travel-parser/.venv/bin/python main.py run-bot
+Restart=always
+RestartSec=10
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

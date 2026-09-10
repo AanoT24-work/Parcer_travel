@@ -1,0 +1,18 @@
+# Ручные соответствия названий отелей.
+
+hotels:
+  "villa nautica paradise island":
+    - "paradise island"
+    - "paradise island resort"
+  "villa park sun island":
+    - "sun island"
+    - "sun island resort"
+  "sun siyam olhuveli":
+    - "olhuveli beach"
+    - "olhuveli beach & spa"
+  "sun siyam vilu reef":
+    - "vilu reef"
+  "sun siyam iru fushi":
+    - "iru fushi"
+  "sun siyam iru veli":
+    - "iru veli"

@@ -1,0 +1,17 @@
+.git/
+.env
+config.yaml
+.venv/
+.idea/
+.pytest_cache/
+__pycache__/
+.cache/
+logs/
+reports/
+*.xlsx
+*.html
+*.png
+scripts/
+scratch_test.py
+test_client.py
+test_fetch.py

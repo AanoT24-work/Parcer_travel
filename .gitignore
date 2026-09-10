@@ -1,6 +1,7 @@
 # Secrets and local configuration
 .env
 config.yaml
+BOT_DOCUMENTATION.md
 
 # Python and test artifacts
 .venv/

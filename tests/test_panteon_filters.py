@@ -4,6 +4,7 @@ import pytest
 
 from travel_parser.domain.models import OperatorConfig, SearchCriteria
 from travel_parser.engines.panteon_engine import PanteonCanaryEngine
+from travel_parser.exceptions import SourceSearchError
 
 
 def engine():
@@ -276,6 +277,5 @@ async def test_panteon_does_not_stop_before_filtered_hotel_on_later_page():
         max_pages=5,
     )
 
-    offers = await PanteonCanaryEngine(config, PagedClient()).search(search)
-    assert len(offers) == 1
-    assert offers[0].hotel_normalized == "ellaidhoo by cinnamon"
+    with pytest.raises(SourceSearchError, match="ID"):
+        await PanteonCanaryEngine(config, PagedClient()).search(search)

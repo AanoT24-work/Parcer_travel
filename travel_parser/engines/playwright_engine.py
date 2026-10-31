@@ -136,10 +136,12 @@ class PlaywrightSamoEngine(BaseEngine):
                     all_offers.clear()
                     seen_keys.clear()
                 else:
-                    self.logger.warning(
-                        "[Playwright] hotel ID was not found in the broad result set"
+                    message = (
+                        f"[Playwright] Не удалось найти ID отеля «{criteria.hotel_name_filter}». "
+                        "Проверьте название отеля."
                     )
-                    return all_offers
+                    self.logger.error(message)
+                    raise SourceSearchError(message)
 
             for cost_min, cost_max in _PRICE_CHUNKS:
                 chunk_offers = await self._fetch_chunk(

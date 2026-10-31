@@ -147,11 +147,18 @@ class TravelParserOrchestrator:
             ),
             None,
         )
-        employer_failed = bool(
-            employer_engine and employer_engine.operator_name in failures
+        employer_failed = (
+            employer_engine is None
+            or employer_engine.operator_name in failures
+        )
+        competitor_success = any(
+            engine.operator_id != "maldives_bonus"
+            and not error
+            and bool(batch)
+            for engine, batch, error in results
         )
         if self.config.require_all_operators and (
-            successful_sources < required_sources or employer_failed
+            employer_failed or not competitor_success
         ):
             await self._close_resources(active_engines)
             raise IncompleteRunError(failures)

@@ -2,6 +2,7 @@
 .env
 config.yaml
 BOT_DOCUMENTATION.md
+УПРАВЛЕНИЕ_СЕРВЕРОМ.md
 
 # Python and test artifacts
 .venv/

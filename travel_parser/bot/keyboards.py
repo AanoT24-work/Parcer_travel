@@ -17,8 +17,6 @@ def get_country_keyboard() -> InlineKeyboardMarkup:
     """Клавиатура для выбора страны назначения."""
     buttons = [
         [InlineKeyboardButton(text="🇲🇻 Мальдивы", callback_data="country_Мальдивы")],
-        [InlineKeyboardButton(text="🇻🇳 Вьетнам", callback_data="country_Вьетнам")],
-        [InlineKeyboardButton(text="🇸🇨 Сийшелы", callback_data="country_Сийшелы")],
     ]
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 

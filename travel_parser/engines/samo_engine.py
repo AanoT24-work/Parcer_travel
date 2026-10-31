@@ -194,10 +194,12 @@ class SamoTourEngine(BaseEngine):
                     "restarting with a complete ungrouped hotel query"
                 )
             else:
-                self.logger.warning(
-                    f"[{self.operator_name}] hotel ID was not found; "
-                    "continuing with the broad result set"
+                message = (
+                    f"[{self.operator_name}] ?? ??????? ????? ID ????? ?{criteria.hotel_name_filter}?. "
+                    "????????? ???????? ?????."
                 )
+                self.logger.error(message)
+                raise SourceSearchError(message)
 
         # Deluxe residences can exceed 100,000 USD; use the full search range.
         price_range_top = (
@@ -206,6 +208,11 @@ class SamoTourEngine(BaseEngine):
         await self._collect_all_price_windows(
             params, criteria, price_range_top, seen_keys, all_offers
         )
+
+        if criteria.hotel_name_filter and not all_offers:
+            raise SourceSearchError(
+                f"[{self.operator_name}] ??? ????? ?{criteria.hotel_name_filter}? ??? ??????????? ??? ????? ????????? ?????."
+            )
 
         self.logger.info(f"{self.operator_name}: собрано {len(all_offers)} уникальных предложений")
         return all_offers

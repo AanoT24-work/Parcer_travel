@@ -150,10 +150,12 @@ class PanteonCanaryEngine(BaseEngine):
                     f"Panteon: hotel filter resolved to keys {matching_hotel_keys}"
                 )
             else:
-                self.logger.warning(
-                    "Panteon: hotel key was not present in secondary filters; "
-                    "falling back to full ungrouped paging"
+                message = (
+                    f"Panteon: ?? ??????? ????? ID ????? ?{criteria.hotel_name_filter}?. "
+                    "????????? ???????? ?????."
                 )
+                self.logger.error(message)
+                raise SourceSearchError(message)
 
         if criteria.hotel_only and not base_params.get("Tour"):
             # ID программ у Canary меняются. Получаем актуальные фильтры для
@@ -438,6 +440,11 @@ class PanteonCanaryEngine(BaseEngine):
                 raw_metadata={**item, "raw_meal": raw_meal},
             )
             offers.append(offer)
+
+        if criteria.hotel_name_filter and not offers:
+            raise SourceSearchError(
+                f"Panteon: ??? ????? ?{criteria.hotel_name_filter}? ??? ??????????? ??? ????? ????????? ?????."
+            )
 
         return offers
 

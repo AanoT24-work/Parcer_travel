@@ -84,7 +84,7 @@ async def test_report_is_published_when_six_of_seven_sources_succeed(monkeypatch
         minimum_successful_operators=6,
     )
     orchestrator = TravelParserOrchestrator(config)
-    engines = [SuccessfulEngine(index) for index in range(6)] + [EmptyEngine()]
+    engines = [EmployerSuccessfulEngine(), *[SuccessfulEngine(index) for index in range(5)], EmptyEngine()]
     monkeypatch.setattr(orchestrator.registry, "get_all_engines", lambda: engines)
     report_path = tmp_path / "partial.xlsx"
     monkeypatch.setattr(

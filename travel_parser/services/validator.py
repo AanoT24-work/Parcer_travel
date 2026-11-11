@@ -14,6 +14,16 @@ AIR_TRANSFER_RE = re.compile(
     re.I,
 )
 
+# Known Turkish destinations found in mismatched Maldives search results.
+# The authoritative SAMO state identifier is checked separately per row.
+_TURKEY_REGIONS = {
+    "стамбул", "istanbul", "султанахмет", "sultanahmet", "белек", "belek",
+    "анталья", "анталия", "antalya", "таксим", "taksim", "бешикташ",
+    "besiktas", "сиркеджи", "sirkeci", "фатих", "fatih", "галата", "galata",
+    "лалели", "laleli", "лара", "lara", "кунду", "kundu", "бейоглу", "beyoglu",
+    "шишли", "sisli", "пера", "pera",
+}
+
 
 def looks_like_promo(*values: object) -> bool:
     return bool(PROMO_RE.search(" ".join(str(value or "") for value in values)))
@@ -40,6 +50,10 @@ def looks_like_transfer(*values: object) -> bool:
 
 def offer_matches_criteria(offer: TourOffer, criteria: SearchCriteria) -> bool:
     """Не позволяет ошибке удалённого фильтра попасть в итоговый файл."""
+    if criteria.destination_country.casefold() in {"мальдивы", "maldives"}:
+        region = (offer.hotel_resort or "").casefold().strip()
+        if any(region == name or region.startswith(name + " ") for name in _TURKEY_REGIONS):
+            return False
     end_date = criteria.checkin_date_to or criteria.checkin_date_from
     end_nights = criteria.nights_to or criteria.nights_from
     if not criteria.checkin_date_from <= offer.checkin_date <= end_date:

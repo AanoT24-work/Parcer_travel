@@ -3,6 +3,8 @@ import asyncio
 import hashlib
 from datetime import date, datetime
 import re
+from pathlib import Path
+from uuid import uuid4
 from typing import Any, Dict, List, Optional, Set, Tuple
 from bs4 import BeautifulSoup, Tag
 
@@ -42,6 +44,28 @@ MAX_PRICE_CURSOR_WINDOWS = 250
 
 class SamoTourEngine(BaseEngine):
     """Движок для туроператоров на базе Само-Софт / Samo-Online (Мальдивес Бонус, Maldiviana, Russian Express и др.)."""
+
+    @staticmethod
+    def _has_captcha(html_text: str) -> bool:
+        soup = BeautifulSoup(html_text, "html.parser")
+        return bool(
+            soup.select_one("form#captchaForm, .captcha-wrapper, input[name='antibot']")
+        )
+
+    @staticmethod
+    def _is_empty_result(soup: BeautifulSoup) -> bool:
+        # Check only the result container: the same words can occur in menus,
+        # scripts or unrelated widgets on an otherwise broken response.
+        for result in soup.select("#resultset, .resultset, [data-resultset]"):
+            text = " ".join(result.get_text(" ", strip=True).casefold().split())
+            if text in {
+                "нет данных. уточните параметры поиска.",
+                "по вашему запросу ничего не найдено",
+                "по вашему запросу нет результатов",
+                "нет туров по заданным параметрам",
+            }:
+                return True
+        return False
 
     async def check_health(self) -> bool:
         """Проверка доступности поисковой страницы."""
@@ -315,7 +339,7 @@ class SamoTourEngine(BaseEngine):
 
             html_text = resp.text
 
-            if "captcha-wrapper" in html_text or 'value="antibot"' in html_text:
+            if self._has_captcha(html_text):
                 # Часто SAMO включает временный challenge при всплеске запросов.
                 # Сначала даём защите остыть и повторяем запрос в той же cookie-сессии.
                 # Не обходим CAPTCHA: ждём, пока сайт снимет временную защиту
@@ -337,10 +361,10 @@ class SamoTourEngine(BaseEngine):
                         self.config.base_url, params=page_params, timeout=self.config.timeout_sec
                     )
                     html_text = resp.text
-                    if "captcha-wrapper" not in html_text and 'value="antibot"' not in html_text:
+                    if not self._has_captcha(html_text):
                         break
                 if (
-                    ("captcha-wrapper" in html_text or 'value="antibot"' in html_text)
+                    self._has_captcha(html_text)
                     and app_config.captcha_mode in {"manual", "twocaptcha"}
                 ):
                     solved = await self._handle_captcha(html_text)
@@ -349,7 +373,7 @@ class SamoTourEngine(BaseEngine):
                             self.config.base_url, params=page_params, timeout=self.config.timeout_sec
                         )
                         html_text = resp.text
-                if "captcha-wrapper" in html_text or 'value="antibot"' in html_text:
+                if self._has_captcha(html_text):
                     raise CaptchaRequiredError(
                         f"{self.operator_name}: CAPTCHA не пройдена; неполный результат запрещён"
                     )
@@ -357,7 +381,17 @@ class SamoTourEngine(BaseEngine):
             soup = BeautifulSoup(html_text, "html.parser")
             table = self._find_results_table(soup)
             if not table:
-                return raw_row_count, False
+                if self._is_empty_result(soup):
+                    self.logger.info(f"[{self.operator_name}] стр.{page}: сайт подтвердил отсутствие дальнейших результатов")
+                    return raw_row_count, False
+                snapshot_dir = Path(".cache") / "samo_debug"
+                snapshot_dir.mkdir(parents=True, exist_ok=True)
+                snapshot = snapshot_dir / f"{self.operator_id}_{uuid4().hex}.html"
+                snapshot.write_text(html_text, encoding="utf-8")
+                raise SourceSearchError(
+                    f"{self.operator_name}: таблица результатов не найдена на странице {page}; "
+                    f"ответ сохранён в {snapshot}"
+                )
 
             header_row = table.find_all("tr")[0]
             data_rows = table.find_all("tr")[1:]
@@ -481,20 +515,21 @@ class SamoTourEngine(BaseEngine):
         """Поиск основной таблицы результатов SAMO, исключая виджеты валют и заголовков."""
         # Поиск подходящих таблиц с классами результатов, кроме панели валют
         res_tables = soup.find_all("table", class_=re.compile(r"\bres\b|\bresultset\b|\bsearch_results\b", re.I))
-        valid_res_tables = [
-            t for t in res_tables
-            if "currency" not in t.get("class", []) and len(t.find_all("tr")) >= 2
-        ]
+        def is_result_table(t: Tag) -> bool:
+            rows = t.find_all("tr")
+            if "currency" in t.get("class", []) or not rows:
+                return False
+            columns = self._detect_column_mapping(rows[0])
+            return "hotel" in columns and "price" in columns
+
+        valid_res_tables = [t for t in res_tables if is_result_table(t)]
 
         if valid_res_tables:
             # Выбор таблицы с наибольшим количеством строк
             return max(valid_res_tables, key=lambda t: len(t.find_all("tr")))
 
         # Запасной вариант: поиск по всем таблицам самой большой таблицы данных с >= 2 строками
-        all_tables = [
-            t for t in soup.find_all("table")
-            if "currency" not in t.get("class", []) and len(t.find_all("tr")) >= 2
-        ]
+        all_tables = [t for t in soup.find_all("table") if is_result_table(t)]
         if all_tables:
             return max(all_tables, key=lambda t: len(t.find_all("tr")))
 
@@ -545,6 +580,14 @@ class SamoTourEngine(BaseEngine):
                 parts = c.split("-", 1)
                 class_meta[parts[0]] = parts[1]
 
+        # SAMO identifies the destination on each result row. Do not accept a
+        # row from a different (or unverifiable) country just because the
+        # request itself contained the desired STATEINC.
+        expected_state = self.config.state_id_map.get(criteria.destination_country)
+        row_states = [value for value in (row.get("data-state"), class_meta.get("stateKey")) if value]
+        if expected_state and (not row_states or any(str(value) != str(expected_state) for value in row_states)):
+            return None
+
         def get_col_text(field: str, default: str = "") -> str:
             if field in col_map and col_map[field] < len(tds):
                 td = tds[col_map[field]]
@@ -592,13 +635,17 @@ class SamoTourEngine(BaseEngine):
 
         # 3. Дата заезда
         raw_date = date_td.get_text(strip=True) if date_td else get_col_text("checkin_date")
-        parsed_date = self._parse_date(raw_date, class_meta.get("checkIn"), criteria.checkin_date_from)
+        parsed_date = self._parse_date(raw_date, row.get("data-checkin") or class_meta.get("checkIn"))
+        if parsed_date is None:
+            return None
 
         # 4. Количество ночей
         # Служебный класс SAMO точнее текста в ячейке.
-        raw_nights = class_meta.get("nights") or get_col_text("nights") or str(criteria.nights_from)
-        nights_match = re.search(r"\d+", raw_nights)
-        nights_val = int(nights_match.group(0)) if nights_match else criteria.nights_from
+        raw_nights = row.get("data-nights") or class_meta.get("nights") or get_col_text("nights")
+        nights_match = re.fullmatch(r"\s*(\d+)\s*", raw_nights)
+        if not nights_match or int(nights_match.group(1)) < 1:
+            return None
+        nights_val = int(nights_match.group(1))
 
         # 5. Питание
         raw_meal = get_col_text("meal")
@@ -676,7 +723,7 @@ class SamoTourEngine(BaseEngine):
             raw_metadata={**class_meta, "raw_meal": raw_meal},
         )
 
-    def _parse_date(self, date_str: str, class_date: Optional[str], fallback_date: date) -> date:
+    def _parse_date(self, date_str: str, class_date: Optional[str]) -> Optional[date]:
         """Парсинг даты из строки ДД.ММ.ГГГГ или класса checkIn-ГГГГММДД."""
         if class_date and len(class_date) == 8 and class_date.isdigit():
             try:
@@ -692,7 +739,7 @@ class SamoTourEngine(BaseEngine):
                 except ValueError:
                     pass
 
-        return fallback_date
+        return None
 
     async def _handle_captcha(self, html_text: str, attempt: int = 1) -> bool:
         """Обнаружение и решение SAMO CAPTCHA."""
@@ -770,7 +817,7 @@ class SamoTourEngine(BaseEngine):
                 "wrong captcha",
             )
             rejected = any(marker in submit_resp.text.casefold() for marker in rejected_markers)
-            if submit_resp.status_code == 200 and not rejected and "captcha-wrapper" not in submit_resp.text:
+            if submit_resp.status_code == 200 and not rejected and not self._has_captcha(submit_resp.text):
                 self.logger.info(f"[{self.operator_name}] CAPTCHA successfully submitted.")
                 return True
             if app_config.captcha_mode == "twocaptcha" and rejected and attempt < 3:

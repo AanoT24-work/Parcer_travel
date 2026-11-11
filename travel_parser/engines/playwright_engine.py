@@ -5,7 +5,6 @@
 результатов и передаёт HTML в стандартный парсер SamoTourEngine.
 """
 import asyncio
-import re
 from datetime import datetime
 from pathlib import Path
 from typing import List, Optional
@@ -35,10 +34,6 @@ _PRICE_CHUNKS = [
 
 # Таймаут ожидания таблицы результатов (сек)
 _TABLE_WAIT_TIMEOUT_MS = 60_000
-
-# CSS-селектор таблицы результатов САМО
-_RESULT_TABLE_SELECTOR = "table.res, table.resultset, table.search_results"
-
 
 class PlaywrightSamoEngine(BaseEngine):
     """Движок на базе Playwright для САМО-сайтов с JS-рендерингом результатов.
@@ -373,29 +368,11 @@ class PlaywrightSamoEngine(BaseEngine):
 
         elapsed = 0
         while elapsed < deadline_ms:
-            # Способ 1: прямой CSS-селектор
-            table_el = await page.query_selector(_RESULT_TABLE_SELECTOR)
-            if table_el:
-                rows = await table_el.query_selector_all("tr")
-                if len(rows) >= 2:
-                    outer_html = await table_el.evaluate("el => el.outerHTML")
-                    return f"<html><body>{outer_html}</body></html>"
-
-            # Способ 2: САМО может держать результаты внутри div#resultset или .resultset
-            resultset_el = await page.query_selector("#resultset, .resultset, [data-resultset]")
-            if resultset_el:
-                inner = await resultset_el.inner_html()
-                if "<tr" in inner and "<td" in inner:
-                    # Пробуем найти таблицу внутри
-                    soup = BeautifulSoup(inner, "html.parser")
-                    tbl = soup.find("table")
-                    if tbl and len(tbl.find_all("tr")) >= 2:
-                        return f"<html><body>{str(tbl)}</body></html>"
-
-            # Способ 3: САМО иногда injectирует через innerHTML/ehtml — проверяем весь DOM
+            # Select the actual hotel/price table, not a currency or navigation
+            # table that happens to share the generic SAMO class "res".
             page_content = await page.content()
             soup = BeautifulSoup(page_content, "html.parser")
-            tbl = soup.find("table", class_=re.compile(r"\bres\b|\bresultset\b", re.I))
+            tbl = self._samo_parser._find_results_table(soup)
             if tbl and len(tbl.find_all("tr")) >= 2:
                 return f"<html><body>{str(tbl)}</body></html>"
 
@@ -427,7 +404,10 @@ class PlaywrightSamoEngine(BaseEngine):
             f"[Playwright] Timeout ({deadline_ms}ms) waiting for result table."
         )
         await self._save_timeout_snapshot(page)
-        return None
+        raise SourceSearchError(
+            f"{self.operator_name}: время ожидания таблицы результатов истекло; "
+            "диагностика сохранена в .cache/russian_express_debug"
+        )
 
     async def _save_timeout_snapshot(self, page) -> None:
         """Сохраняет фактический DOM, чтобы диагностировать изменение выдачи сайта."""

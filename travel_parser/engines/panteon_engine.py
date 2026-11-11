@@ -353,14 +353,17 @@ class PanteonCanaryEngine(BaseEngine):
         if criteria.exclude_promo and looks_like_promo(raw_tour):
             return []
 
-        start_date = criteria.checkin_date_from
         raw_start = item.get("StartDate") or hotel_service.get("BeginDateTime")
-        if raw_start:
-            try:
-                start_date = datetime.fromisoformat(str(raw_start).replace("Z", "+00:00")).date()
-            except ValueError:
+        try:
+            if not raw_start:
                 return []
-        actual_nights = int(item.get("DurationInNight") or criteria.nights_from)
+            start_date = datetime.fromisoformat(str(raw_start).replace("Z", "+00:00")).date()
+            raw_nights = item.get("DurationInNight")
+            if not isinstance(raw_nights, int) or isinstance(raw_nights, bool) or raw_nights < 1:
+                return []
+            actual_nights = raw_nights
+        except (ValueError, TypeError):
+            return []
         tour_url = (
             item.get("TourUrl")
             or browser_search_url

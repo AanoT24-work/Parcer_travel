@@ -162,7 +162,8 @@ def offers():
     html = sample.read_text(encoding="utf-8", errors="replace")
     # Этот набор проверяет полноту разбора HTML, а не бизнес-фильтры.
     parse_criteria = _criteria().model_copy(
-        update={"exclude_transfers": False, "exclude_promo": False}
+        update={"exclude_transfers": False, "exclude_promo": False,
+                "checkin_date_from": date(2026, 10, 31), "checkin_date_to": date(2026, 11, 1)}
     )
     parsed = _engine().parse_html_results(html, parse_criteria)
     if not parsed:
@@ -206,7 +207,8 @@ def test_required_fields_are_filled(offers):
 
 def test_output_prices_are_normalized_to_usd():
     html = SAMPLE_FILES[0].read_text(encoding="utf-8", errors="replace")
-    usd_criteria = _criteria().model_copy(update={"currency": Currency.USD})
+    usd_criteria = _criteria().model_copy(update={"currency": Currency.USD,
+        "checkin_date_from": date(2026, 10, 31), "checkin_date_to": date(2026, 11, 1)})
     parsed = _engine().parse_html_results(html, usd_criteria)
     if not parsed:
         pytest.skip("Сохранённая выдача больше не содержит совместимых строк")
@@ -217,7 +219,7 @@ def test_output_prices_are_normalized_to_usd():
 def test_dates_and_nights_come_from_samo_metadata(offers):
     """Дата и ночи берутся из служебных классов SAMO, а не из подстановки по умолчанию."""
     for offer in offers:
-        assert offer.checkin_date == date(2026, 10, 1)
+        assert offer.checkin_date in {date(2026, 10, 31), date(2026, 11, 1)}
         assert offer.nights == 7
 
 

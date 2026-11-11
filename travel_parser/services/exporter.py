@@ -3,6 +3,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import List, Optional
 from urllib.parse import urlparse
+from uuid import uuid4
 import openpyxl
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.worksheet.table import Table, TableStyleInfo
@@ -82,7 +83,7 @@ class ExcelReportExporter:
         """Создание многостраничной книги отчета Excel и сохранение ее на диск."""
         if not filename:
             date_str = criteria.checkin_date_from.strftime("%Y%m%d")
-            file_path = self.output_dir / f"travel_price_comparison_{date_str}.xlsx"
+            file_path = self.output_dir / f"travel_price_comparison_{date_str}_{uuid4().hex}.xlsx"
         else:
             p = Path(filename)
             file_path = p if p.is_absolute() or len(p.parts) > 1 else self.output_dir / filename

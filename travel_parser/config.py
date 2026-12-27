@@ -1,185 +1,19 @@
 """Управление конфигурацией с помощью Pydantic Settings, загрузки YAML и переопределений CLI."""
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import List, Optional
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from travel_parser.domain.enums import EngineType, OperatorRole
 from travel_parser.domain.models import OperatorConfig, SearchCriteria
 
 
 def get_default_operator_configs() -> List[OperatorConfig]:
-    """Возвращает конфигурации по умолчанию для всех 7 поддерживаемых туроператоров."""
-    return [
-        # 1. Наниматель: Мальдивес Бонус
-        OperatorConfig(
-            id="maldives_bonus",
-            name="Мальдивес Бонус (Наниматель)",
-            role=OperatorRole.EMPLOYER,
-            engine_type=EngineType.SAMO,
-            base_url="https://online.maldives-bonus.ru/search_hotel",
-            enabled=True,
-            state_id_map={
-                "Мальдивы": "50",
-                "Вьетнам": "43",
-                "Китай": "31",
-                "Маврикий": "54",
-                "Занзибар": "80",
-                "Таиланд": "19",
-                "Шри-Ланка": "10",
-            },
-            town_from_id_map={"Москва": "1", "Любой": "1"},
-            hotel_id_map={"ellaidhoo by cinnamon": "75"},
-            default_params={
-                "DOLOAD": "1",
-                "FREIGHT": "0",
-                "TRANSFER": "0",
-                "MEALS": "0",
-            },
-            is_per_person=True,
-            timeout_sec=30.0,
-            max_retries=3,
-        ),
-        # 2. Конкурент: Maldiviana
-        OperatorConfig(
-            id="maldiviana",
-            name="Maldiviana",
-            role=OperatorRole.COMPETITOR,
-            engine_type=EngineType.SAMO,
-            base_url="https://online.maldives.ru/search_hotel",
-            enabled=True,
-            state_id_map={
-                "Мальдивы": "50",
-                "Вьетнам": "43",
-                "Индонезия": "69",
-                "Китай": "31",
-                "Маврикий": "54",
-                "ОАЭ": "70",
-                "Сейшельские острова": "52",
-                "Таиланд": "19",
-                "Шри Ланка": "10",
-            },
-            town_from_id_map={"Москва": "1", "Любой": "1"},
-            hotel_id_map={"ellaidhoo by cinnamon": "132"},
-            default_params={"DOLOAD": "1", "CURRENCY": "1", "COSTMIN": "0", "COSTMAX": "10000000", "FREIGHT": "0", "TRANSFER": "0", "MEALS": "0"},
-            timeout_sec=30.0,
-            max_retries=3,
-        ),
-        # 3. Конкурент: Russian Express
-        OperatorConfig(
-            id="russian_express",
-            name="Russian Express",
-            role=OperatorRole.COMPETITOR,
-            engine_type=EngineType.SAMO,
-            base_url="https://online.r-express.ru/search_hotel",
-            enabled=True,
-            state_id_map={
-                "Мальдивы": "9",
-                "ОАЭ": "1",
-                "Турция": "9",
-                "Таиланд": "15",
-                "Китай": "31",
-                "Сейшелы": "45",
-            },
-            town_from_id_map={"Москва": "2", "Любой": "2"},
-            hotel_id_map={"ellaidhoo by cinnamon": "3493"},
-            default_params={"DOLOAD": "1"},
-            timeout_sec=30.0,
-            max_retries=3,
-        ),
-        # 4. Конкурент: Resort Holiday
-        OperatorConfig(
-            id="resort_holiday",
-            name="Resort Holiday",
-            role=OperatorRole.COMPETITOR,
-            engine_type=EngineType.SAMO,
-            base_url="https://search.resort-holiday.com/search_hotel",
-            enabled=True,
-            state_id_map={
-                "Мальдивы": "31",
-                "ОАЭ": "1",
-                "Китай": "31",
-                "Таиланд": "19",
-            },
-            town_from_id_map={"Владивосток": "233", "Москва": "233"},
-            hotel_id_map={"ellaidhoo by cinnamon": "51"},
-            default_params={"DOLOAD": "1", "CURRENCY": "1", "COSTMAX": "10000000", "FREIGHT": "0", "TRANSFER": "0"},
-            timeout_sec=30.0,
-            max_retries=3,
-        ),
-        # 5. Конкурент: Space Travel
-        OperatorConfig(
-            id="space_travel",
-            name="Space Travel",
-            role=OperatorRole.COMPETITOR,
-            engine_type=EngineType.SAMO,
-            base_url="https://online.space-travel.ru/search_tour",
-            enabled=True,
-            state_id_map={
-                "Мальдивы": "15",
-                "Вьетнам": "15",
-                "Китай": "28",
-                "ОАЭ": "1",
-            },
-            town_from_id_map={"Благовещенск": "478", "Москва": "478"},
-            hotel_id_map={"ellaidhoo by cinnamon": "1403"},
-            default_params={"DOLOAD": "1", "CURRENCY": "1", "COSTMAX": "10000000", "FREIGHT": "0", "TRANSFER": "0", "WITHOUT_PROMO": "1"},
-            timeout_sec=30.0,
-            max_retries=3,
-        ),
-        # 6. Конкурент: Kazunion
-        OperatorConfig(
-            id="kazunion",
-            name="Kazunion Touroperator",
-            role=OperatorRole.COMPETITOR,
-            engine_type=EngineType.SAMO,
-            base_url="https://online.kazunion.com/search_tour",
-            enabled=True,
-            state_id_map={
-                "Мальдивы": "22",
-                "Вьетнам": "22",
-                "Китай": "19",
-                "Катар": "95",
-                "Грузия": "43",
-            },
-            town_from_id_map={"Алматы": "849", "Москва": "849"},
-            hotel_id_map={"ellaidhoo by cinnamon": "7368"},
-            default_params={"DOLOAD": "1"},
-            timeout_sec=30.0,
-            max_retries=3,
-        ),
-        # 7. Конкурент: Panteon
-        OperatorConfig(
-            id="panteon",
-            name="Пантеон (Panteon)",
-            role=OperatorRole.COMPETITOR,
-            engine_type=EngineType.PANTEON_CANARY,
-            base_url="https://api.panteon.ru:9010/TourSearchOwin325",
-            enabled=True,
-            state_id_map={
-                "Мальдивы": "960",
-                "ОАЭ": "4",
-                "Таиланд": "53",
-                "Шри Ланка": "941",
-                "Шри-Ланка": "941",
-                "Сейшелы": "248",
-                "Турция": "6227",
-                "Египет": "25",
-                "Греция": "29",
-                "Россия": "100",
-                "Абхазия": "6330",
-            },
-            town_from_id_map={"Москва": "-1", "Без перелета": "-1", "Без перелёта": "-1"},
-            default_params={
-                "isFromBasket": "false", 
-                "pageSize": "50",
-                "Tours": "100004550,100004549,100006612",
-            },
-            timeout_sec=30.0,
-            max_retries=3,
-        ),
-    ]
+    """Загрузить встроенные настройки операторов из файла пакета."""
+    from importlib.resources import files
+
+    data = files("travel_parser").joinpath("default_operators.yaml").read_text(encoding="utf-8")
+    return [OperatorConfig.model_validate(item) for item in yaml.safe_load(data)]
 
 
 class AppConfig(BaseSettings):
@@ -199,7 +33,7 @@ class AppConfig(BaseSettings):
     default_report_filename: str = "travel_price_comparison_{date}.xlsx"
     max_concurrency: int = 5
     http_proxy: Optional[str] = None
-    verify_ssl: bool = False
+    verify_ssl: bool = True
     tg_bot_token: Optional[str] = None
     admin_ids: List[int] = Field(default_factory=list)
     admin_usernames: List[str] = Field(
@@ -228,8 +62,8 @@ class AppConfig(BaseSettings):
         description="Автоматические паузы после CAPTCHA SAMO",
     )
     require_all_operators: bool = Field(
-        True,
-        description="Не создавать отчёт, если успешно отработало меньше заданного минимума источников",
+        False,
+        description="Отклонять отчёт при нехватке успешных источников или отсутствии нанимателя/конкурентов",
     )
     minimum_successful_operators: int = Field(
         2,
@@ -240,7 +74,9 @@ class AppConfig(BaseSettings):
     use_cbr_rate: bool = True  # Тянуть актуальный курс с ЦБ РФ перед каждым прогоном
 
     # Критерии поиска по умолчанию
-    default_criteria: SearchCriteria = Field(default_factory=SearchCriteria)
+    default_criteria: SearchCriteria = Field(
+        default_factory=lambda: SearchCriteria(max_pages=5)
+    )
 
     # Реестр туроператоров
     operators: List[OperatorConfig] = Field(default_factory=get_default_operator_configs)

@@ -99,7 +99,7 @@ async def test_report_is_published_when_six_of_seven_sources_succeed(monkeypatch
 
     assert result_path == report_path
     assert len(offers) == 6
-    assert summary.source_statuses["Empty source"].startswith("ОШИБКА:")
+    assert summary.source_statuses["Empty source"].startswith("Ошибка:")
 
 
 @pytest.mark.asyncio

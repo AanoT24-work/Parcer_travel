@@ -2,7 +2,7 @@
 import asyncio
 from datetime import datetime
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Callable, List, Optional, Tuple
 
 from travel_parser.config import AppConfig, get_config
 from travel_parser.domain.models import (
@@ -21,6 +21,8 @@ from travel_parser.utils.logger import logger
 from travel_parser.services.normalizer import load_mappings
 from travel_parser.utils.currency import get_cbr_rate
 from travel_parser.exceptions import IncompleteRunError
+
+DEFAULT_SEARCH_TIMEOUT_SEC = 1200.0
 
 
 class TravelParserOrchestrator:
@@ -47,8 +49,29 @@ class TravelParserOrchestrator:
         operator_ids: Optional[List[str]] = None,
         output_filename: Optional[str] = None,
         with_links: bool = True,
+        progress_callback: Optional[Callable[[str, str, int], None]] = None,
     ) -> Tuple[Path, ComparisonSummary, List[PriceComparisonRow], List[TourOffer]]:
         """Собирает данные операторов и формирует Excel-отчёт."""
+        try:
+            return await self._run(criteria, operator_ids, output_filename, with_links, progress_callback)
+        finally:
+            await self._close_resources(self.registry.get_all_engines())
+
+    async def _run(
+        self,
+        criteria: Optional[SearchCriteria],
+        operator_ids: Optional[List[str]],
+        output_filename: Optional[str],
+        with_links: bool,
+        progress_callback: Optional[Callable[[str, str, int], None]],
+    ) -> Tuple[Path, ComparisonSummary, List[PriceComparisonRow], List[TourOffer]]:
+        def progress(name: str, status: str, count: int = 0) -> None:
+            if progress_callback:
+                try:
+                    progress_callback(name, status, count)
+                except Exception:
+                    logger.exception("Progress callback failed")
+
         search_criteria = criteria or self.config.default_criteria
         search_criteria = search_criteria.model_copy(update={"currency": Currency.USD})
         start_time = datetime.now()
@@ -56,8 +79,8 @@ class TravelParserOrchestrator:
         if getattr(self.config, "use_cbr_rate", True):
             search_criteria = search_criteria.model_copy(
                 update={
-                    "usd_to_rub_rate": get_cbr_rate(
-                        "USD", fallback=self.config.usd_to_rub_rate
+                    "usd_to_rub_rate": await asyncio.to_thread(
+                        get_cbr_rate, "USD", fallback=self.config.usd_to_rub_rate
                     )
                 }
             )
@@ -87,37 +110,52 @@ class TravelParserOrchestrator:
 
         async def _fetch_with_semaphore(engine: BaseEngine) -> tuple[BaseEngine, List[TourOffer], Optional[str]]:
             async with semaphore:
+                progress(engine.operator_name, "running")
                 try:
                     engine_config = getattr(engine, "config", None)
                     timeout_sec = getattr(engine_config, "timeout_sec", 60.0)
-                    engine_timeout = max(
-                        600.0 if not search_criteria.hotel_name_filter else 240.0,
-                        timeout_sec * 4,
+                    configured_search_timeout = getattr(
+                        engine_config, "search_timeout_sec", None
+                    )
+                    engine_timeout = (
+                        float(configured_search_timeout)
+                        if configured_search_timeout is not None
+                        else max(
+                            DEFAULT_SEARCH_TIMEOUT_SEC,
+                            timeout_sec * 4,
+                        )
                     )
                     if getattr(engine_config, "continue_while_progress", False):
                         logger.info(
-                            "{}: full search continues while new rows are received; "
-                            "the common {}-second limit is disabled.",
+                            "{}: continue collecting while progress is made, "
+                            "up to the {}-second search limit.",
                             engine.operator_name,
                             int(engine_timeout),
                         )
-                        eng_offers = await engine.search(search_criteria)
-                    else:
-                        eng_offers = await asyncio.wait_for(
-                            engine.search(search_criteria), timeout=engine_timeout
-                        )
+                    eng_offers = await asyncio.wait_for(
+                        engine.search(search_criteria), timeout=engine_timeout
+                    )
                     if not eng_offers:
                         reason = "источник вернул 0 подходящих предложений"
                         logger.error(f"✗ {engine.operator_name}: {reason}")
+                        progress(engine.operator_name, "failed")
                         return engine, [], reason
-                    logger.info(f"✓ {engine.operator_name}: fetched {len(eng_offers)} offers")
+                    if getattr(engine, "partial_reason", None):
+                        logger.info("{}: получено {} предложений", engine.operator_name, len(eng_offers))
+                        progress(engine.operator_name, "partial", len(eng_offers))
+                        return engine, eng_offers, engine.partial_reason
+                    else:
+                        logger.info(f"✓ {engine.operator_name}: fetched {len(eng_offers)} offers")
+                        progress(engine.operator_name, "done", len(eng_offers))
                     return engine, eng_offers, None
                 except asyncio.TimeoutError:
                     reason = f"общий таймаут поиска ({engine_timeout:.0f} сек.)"
                     logger.error(f"✗ {engine.operator_name}: {reason}")
+                    progress(engine.operator_name, "failed")
                     return engine, [], reason
                 except Exception as err:
                     logger.error(f"✗ {engine.operator_name}: error during search -> {err}", exc_info=True)
+                    progress(engine.operator_name, "failed")
                     return engine, [], str(err)
 
         tasks = [_fetch_with_semaphore(eng) for eng in active_engines]
@@ -129,10 +167,13 @@ class TravelParserOrchestrator:
         for engine, batch, error in results:
             all_offers.extend(batch)
             if error:
-                source_statuses[engine.operator_name] = f"ОШИБКА: {error}"
                 failures[engine.operator_name] = error
-            else:
-                source_statuses[engine.operator_name] = f"OK: {len(batch)} предложений"
+                source_statuses[engine.operator_name] = (
+                    f"Частично: {len(batch)} предложений; {error}"
+                    if batch else f"Ошибка: {error}"
+                )
+                continue
+            source_statuses[engine.operator_name] = f"OK: {len(batch)} предложений"
 
         successful_sources = len(active_engines) - len(failures)
         required_sources = min(
@@ -157,28 +198,22 @@ class TravelParserOrchestrator:
             and bool(batch)
             for engine, batch, error in results
         )
-        if self.config.require_all_operators and (
-            employer_failed or not competitor_success
-        ):
-            await self._close_resources(active_engines)
+        strict_run_incomplete = (
+            employer_failed
+            or not competitor_success
+            or successful_sources < required_sources
+        )
+        if self.config.require_all_operators and strict_run_incomplete:
             raise IncompleteRunError(failures)
-
-        if failures:
-            logger.warning(
-                "Формируется частичный отчёт: успешно {} из {} источников "
-                "(минимум {})",
-                successful_sources,
-                len(active_engines),
-                required_sources,
-            )
 
         logger.info(f"Consolidated total of {len(all_offers)} tour offers from all operators")
 
-        comparisons, summary = self.comparator.compare(all_offers)
+        progress("", "report")
+        comparisons, summary = await asyncio.to_thread(self.comparator.compare, all_offers)
         summary.source_statuses = source_statuses
         summary.usd_to_rub_rate = search_criteria.usd_to_rub_rate
 
-        report_path = self.exporter.export_report(
+        report_path = await asyncio.to_thread(self.exporter.export_report,
             criteria=search_criteria,
             summary=summary,
             comparisons=comparisons,
@@ -196,16 +231,16 @@ class TravelParserOrchestrator:
         )
         logger.info("=" * 70)
 
-        await self._close_resources(active_engines)
-
         return report_path, summary, comparisons, all_offers
 
     async def _close_resources(self, engines: List[BaseEngine]) -> None:
-        for engine in engines:
-            close = getattr(engine, "close", None)
-            if close:
-                await close()
-        await self.http_client.close()
+        try:
+            for engine in engines:
+                close = getattr(engine, "close", None)
+                if close:
+                    await close()
+        finally:
+            await self.http_client.close()
 
     async def test_all_connections(self) -> dict[str, bool]:
         """Проверка работоспособности соединений со всеми зарегистрированными операторами."""

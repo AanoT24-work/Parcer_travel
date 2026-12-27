@@ -6,6 +6,7 @@ import pytest
 from travel_parser.domain.enums import ComparisonWinner, OperatorRole
 from travel_parser.domain.models import ComparisonSummary, SearchCriteria, TourOffer
 from travel_parser.cli import _parse_cli_date
+from travel_parser.bot.handlers import _visible_comparison_metrics
 from travel_parser.services.comparator import TourPriceComparator
 from travel_parser.services.exporter import ExcelReportExporter
 from travel_parser.services.validator import offer_matches_criteria
@@ -112,6 +113,31 @@ def test_close_minimum_stays_in_comparison_despite_large_maximum():
     rows, _ = TourPriceComparator().compare([employer, close, incompatible])
     assert len(rows) == 1
     assert rows[0].winner != ComparisonWinner.ANOMALY
+
+
+def test_exact_room_match_wins_over_earlier_similar_category():
+    basic = offer(operator_name="Employer", operator_role=OperatorRole.EMPLOYER,
+                  room_type="Deluxe Beach Villa")
+    premium = offer(operator_name="Employer", operator_role=OperatorRole.EMPLOYER,
+                    room_type="Deluxe Premium Beach Villa", price=1200, price_rub=99600)
+    competitor = offer(operator_name="Competitor", hotel_normalized="different alias",
+                       room_type="Deluxe Premium Beach Villa", price=1250, price_rub=103750)
+    rows, _ = TourPriceComparator().compare([basic, premium, competitor])
+    by_room = {row.room_type_employer: row for row in rows if row.employer_offer}
+    assert not by_room["Deluxe Beach Villa"].competitors_all_offers
+    assert by_room["Deluxe Premium Beach Villa"].competitor_best_operator == "Competitor"
+
+
+def test_telegram_metrics_use_only_excel_visible_comparisons():
+    employer = offer(operator_name="Employer", operator_role=OperatorRole.EMPLOYER)
+    rows = []
+    for price in (1100, 800, 1500):
+        competitor = offer(price=price, price_rub=price * 83)
+        comparisons, _ = TourPriceComparator().compare([employer, competitor])
+        rows.extend(comparisons)
+    matched, wins, percent, average = _visible_comparison_metrics(rows)
+    assert len(ExcelReportExporter.visible_comparisons(rows)) == 2
+    assert (matched, wins, percent, average) == (2, 1, 50.0, 8300.0)
 
 
 @pytest.mark.parametrize("competitor_price, anomalous", [

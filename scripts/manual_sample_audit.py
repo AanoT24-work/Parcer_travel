@@ -6,10 +6,8 @@ report and never adds anything to a basket or sends a booking request.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import random
-import re
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path

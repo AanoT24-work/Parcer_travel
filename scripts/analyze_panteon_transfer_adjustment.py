@@ -2,7 +2,6 @@
 import json
 import statistics
 from collections import Counter
-from pathlib import Path
 
 import openpyxl
 

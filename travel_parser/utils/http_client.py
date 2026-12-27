@@ -3,7 +3,6 @@ import asyncio
 from typing import Any, Dict, Optional
 import httpx
 import requests
-import urllib3
 from loguru import logger
 from tenacity import (
     retry,
@@ -11,8 +10,6 @@ from tenacity import (
     stop_after_attempt,
     wait_exponential,
 )
-
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 DEFAULT_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -28,6 +25,12 @@ DEFAULT_HEADERS = {
     "Pragma": "no-cache",
 }
 
+GET_MAX_ATTEMPTS = 4
+
+
+def is_temporary_http_status(status: int) -> bool:
+    return status in (408, 429) or 500 <= status <= 599
+
 
 class ResilientHttpClient:
     """Асинхронный и синхронный HTTP-клиент для парсеров туроператоров."""
@@ -36,7 +39,7 @@ class ResilientHttpClient:
         self,
         timeout: float = 25.0,
         max_retries: int = 3,
-        verify_ssl: bool = False,
+        verify_ssl: bool = True,
         headers: Optional[Dict[str, str]] = None,
         proxy: Optional[str] = None,
     ) -> None:
@@ -97,27 +100,38 @@ class ResilientHttpClient:
         custom_headers = {**self.headers, **(headers or {})}
         request_timeout = timeout if timeout is not None else self.timeout
 
-        @retry(
-            retry=retry_if_exception_type((httpx.RequestError, httpx.TimeoutException)),
-            stop=stop_after_attempt(self.max_retries),
-            wait=wait_exponential(multiplier=1, min=2, max=10),
-            reraise=True,
-        )
-        async def _make_request() -> httpx.Response:
-            client = self.get_async_client()
-            logger.debug(f"Executing GET {url} with params {params}")
-            # Оборачиваем вызов в тайм-аут, если он переопределен, или используем клиентский тайм-аут
-            req_timeout = httpx.Timeout(request_timeout, connect=15.0)
-            response = await client.get(url, params=params, headers=custom_headers, timeout=req_timeout)
-            return response
+        use_sync_fallback = False
+        for attempt in range(1, GET_MAX_ATTEMPTS + 1):
+            delay = 2 ** attempt
+            try:
+                if use_sync_fallback and attempt == GET_MAX_ATTEMPTS:
+                    loop = asyncio.get_running_loop()
+                    response = await loop.run_in_executor(
+                        None, self._sync_get_fallback, url, params, custom_headers, request_timeout
+                    )
+                else:
+                    client = self.get_async_client()
+                    logger.debug("Executing GET {} with params {}", url, params)
+                    req_timeout = httpx.Timeout(request_timeout, connect=15.0)
+                    response = await client.get(url, params=params, headers=custom_headers, timeout=req_timeout)
+            except (httpx.RequestError, requests.RequestException) as err:
+                if attempt == GET_MAX_ATTEMPTS:
+                    raise
+                use_sync_fallback = True
+                reason = str(err)
+            else:
+                if not is_temporary_http_status(response.status_code) or attempt == GET_MAX_ATTEMPTS:
+                    return response
+                reason = f"HTTP {response.status_code}"
+                try:
+                    retry_after = float(response.headers.get("Retry-After", ""))
+                    delay = min(30.0, max(1.0, retry_after))
+                except (TypeError, ValueError):
+                    pass
 
-        try:
-            return await _make_request()
-        except Exception as err:
-            logger.warning(f"Async GET failed after {self.max_retries} attempts: {url} -> {err}")
-            # Запасной вариант: синхронный запрос в пуле потоков при сбоях httpx
-            loop = asyncio.get_running_loop()
-            return await loop.run_in_executor(None, self._sync_get_fallback, url, params, custom_headers, request_timeout)
+            logger.warning("GET {}: {}, попытка {}/{}, повтор через {} сек.",
+                           url, reason, attempt, GET_MAX_ATTEMPTS, delay)
+            await asyncio.sleep(delay)
 
     def _sync_get_fallback(
         self,
@@ -129,7 +143,10 @@ class ResilientHttpClient:
         """Запасной метод с использованием requests.Session на случай особенностей асинхронного транспорта."""
         session = self.get_sync_session()
         req_timeout = timeout if timeout is not None else self.timeout
-        r = session.get(url, params=params, headers=headers, timeout=(15.0, req_timeout))
+        # При переходе на запасной транспорт запрашиваем несжатый ответ:
+        # некоторые сетевые посредники повреждают сжатое содержимое.
+        fallback_headers = {**(headers or {}), "Accept-Encoding": "identity"}
+        r = session.get(url, params=params, headers=fallback_headers, timeout=(15.0, req_timeout))
         # Обертка ответа в совместимый с httpx контейнер
         return httpx.Response(
             status_code=r.status_code,

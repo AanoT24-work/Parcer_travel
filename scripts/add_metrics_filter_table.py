@@ -18,11 +18,6 @@ def main() -> None:
 
     worksheet = workbook["⚖️ Сравнение цен"]
     min_diff_column = 9
-    review_rows = 0
-    if "🚨 Требует проверки" in workbook.sheetnames:
-        review_sheet = workbook["🚨 Требует проверки"]
-        review_rows = sum(1 for row in review_sheet.iter_rows(min_row=7, values_only=True) if row[0])
-
     retained_hyperlinks = []
     excluded_rows = 0
     for row in range(7, worksheet.max_row + 1):

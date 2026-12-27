@@ -8,23 +8,17 @@ version = "1.0.0"
 description = "Enterprise Travel Tour Parser & Price Comparison Bot for Maldives Bonus and Competitors"
 readme = "README.md"
 requires-python = ">=3.10"
-authors = [
-    { name = "Senior Python Engineer" }
-]
 dependencies = [
     "httpx[socks]>=0.27.0",
     "requests[socks]>=2.31.0",
     "beautifulsoup4>=4.12.0",
-    "lxml>=5.0.0",
     "openpyxl>=3.1.0",
-    "pandas>=2.2.0",
     "pydantic>=2.7.0",
     "pydantic-settings>=2.2.0",
     "loguru>=0.7.2",
     "tenacity>=8.3.0",
     "rich>=13.7.0",
     "typer>=0.12.0",
-    "fake-useragent>=1.5.0",
     "pyyaml>=6.0.1",
     "python-Levenshtein>=0.25.0",
     "aiogram>=3.4.0",
@@ -37,6 +31,7 @@ dev = [
     "pytest>=8.0.0",
     "pytest-asyncio>=0.23.0",
     "pytest-cov>=5.0.0",
+    "ruff>=0.11.0",
 ]
 
 [project.scripts]
@@ -51,3 +46,12 @@ testpaths = [
 
 [tool.setuptools.packages.find]
 include = ["travel_parser*"]
+
+[tool.setuptools.package-data]
+travel_parser = ["default_operators.yaml"]
+
+[tool.ruff]
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["F"]

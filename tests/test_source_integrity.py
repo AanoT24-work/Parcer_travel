@@ -90,6 +90,30 @@ async def test_explicit_empty_result_ends_page_without_error(tmp_path, monkeypat
     assert not (tmp_path / ".cache" / "samo_debug").exists()
 
 
+@pytest.mark.asyncio
+async def test_repeated_samo_page_is_reported_as_incomplete(monkeypatch):
+    html = result_html()
+    start = html.index('<tr data-state=')
+    row = html[start:html.index('</tr>', start) + len('</tr>')]
+    html = html.replace(row, row * 100)
+
+    class Response:
+        status_code = 200
+        text = html
+
+    class Client:
+        async def fetch_get(self, *args, **kwargs):
+            return Response()
+
+    async def no_wait(_):
+        pass
+
+    monkeypatch.setattr("travel_parser.engines.samo_engine.asyncio.sleep", no_wait)
+    parser = engine(Client())
+    await parser._paginate({}, criteria(), set(), [])
+    assert "повторила предыдущую" in parser.partial_reason
+
+
 def test_empty_message_outside_results_is_not_accepted():
     soup = BeautifulSoup('<div>Нет данных. Уточните параметры поиска.</div>', 'html.parser')
     assert not engine()._is_empty_result(soup)

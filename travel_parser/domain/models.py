@@ -137,8 +137,12 @@ class OperatorConfig(BaseModel):
     default_params: Dict[str, Any] = Field(default_factory=dict, description="Статические параметры запроса")
     is_per_person: bool = Field(default=False, description="Если True, цена извлекается за человека (напр. 1/2 DBL) и её нужно умножить на кол-во туристов")
     timeout_sec: float = Field(default=25.0, description="Таймаут HTTP-запросов в секундах")
-    max_retries: int = Field(default=3, description="Количество повторных попыток запроса")
+    search_timeout_sec: Optional[float] = Field(
+        default=None, gt=0,
+        description="Общий лимит поиска по источнику в секундах",
+    )
+    max_retries: int = Field(default=3, description="Устаревшее поле совместимости; GET-запросы выполняются максимум четыре раза")
     continue_while_progress: bool = Field(
         default=False,
-        description="Не прерывать полный обход общим таймаутом, пока движок продолжает получать новые строки",
+        description="Продолжать сбор при новых строках до общего лимита времени поиска",
     )

@@ -1,12 +1,15 @@
 """Реализация поискового движка SAMO-Online для туроператоров."""
 import asyncio
 import hashlib
+import zlib
 from datetime import date, datetime
 import re
 from pathlib import Path
 from uuid import uuid4
 from typing import Any, Dict, List, Optional, Set, Tuple
 from bs4 import BeautifulSoup, Tag
+import httpx
+import requests
 
 from travel_parser.domain.models import SearchCriteria, TourOffer
 from travel_parser.engines.base import BaseEngine
@@ -21,7 +24,6 @@ from travel_parser.services.normalizer import (
 from travel_parser.config import get_config
 from travel_parser.exceptions import CaptchaRequiredError, SourceSearchError
 from travel_parser.services.validator import (
-    looks_like_air_transfer,
     looks_like_transfer,
     looks_like_promo,
     offer_matches_criteria,
@@ -181,6 +183,7 @@ class SamoTourEngine(BaseEngine):
 
     async def search(self, criteria: SearchCriteria) -> List[TourOffer]:
         """Сбор всех предложений с адаптивным дроблением ценового диапазона и дедупликацией."""
+        self.partial_reason = None
         params = self.build_query_params(criteria)
         self.logger.info(
             f"Querying {self.operator_name} | Dates: {params.get('CHECKIN_BEG')}-{params.get('CHECKIN_END')} "
@@ -219,8 +222,8 @@ class SamoTourEngine(BaseEngine):
                 )
             else:
                 message = (
-                    f"[{self.operator_name}] ?? ??????? ????? ID ????? ?{criteria.hotel_name_filter}?. "
-                    "????????? ???????? ?????."
+                    f"[{self.operator_name}] Не удалось найти ID отеля «{criteria.hotel_name_filter}». "
+                    "Проверьте название отеля."
                 )
                 self.logger.error(message)
                 raise SourceSearchError(message)
@@ -229,13 +232,25 @@ class SamoTourEngine(BaseEngine):
         price_range_top = (
             USD_PRICE_RANGE_TOP if criteria.currency.value == "USD" else PRICE_RANGE_TOP
         )
-        await self._collect_all_price_windows(
-            params, criteria, price_range_top, seen_keys, all_offers
-        )
+        try:
+            await self._collect_all_price_windows(
+                params, criteria, price_range_top, seen_keys, all_offers
+            )
+        except asyncio.CancelledError:
+            if not all_offers:
+                raise
+            self.partial_reason = "достигнут общий лимит времени поиска"
+            return all_offers
+        except (httpx.RequestError, requests.RequestException, zlib.error) as error:
+            if not all_offers:
+                raise
+            self.partial_reason = f"ошибка соединения: {error}"
+            self.logger.warning("[{}] Ошибка соединения: {}", self.operator_name, error)
+            return all_offers
 
         if criteria.hotel_name_filter and not all_offers:
             raise SourceSearchError(
-                f"[{self.operator_name}] ??? ????? ?{criteria.hotel_name_filter}? ??? ??????????? ??? ????? ????????? ?????."
+                f"[{self.operator_name}] Для отеля «{criteria.hotel_name_filter}» не найдено подходящих предложений."
             )
 
         self.logger.info(f"{self.operator_name}: собрано {len(all_offers)} уникальных предложений")
@@ -328,7 +343,6 @@ class SamoTourEngine(BaseEngine):
         for page in range(1, max_pages + 1):
             page_params = params.copy()
             page_params["PRICEPAGE"] = str(page)
-
             resp = await self.http_client.fetch_get(
                 self.config.base_url, params=page_params, timeout=self.config.timeout_sec
             )
@@ -404,9 +418,8 @@ class SamoTourEngine(BaseEngine):
                 "".join(str(row) for row in data_rows).encode("utf-8")
             ).hexdigest()
             if page_hash == prev_page_hash:
-                self.logger.warning(
-                    f"[{self.operator_name}] стр.{page} идентична предыдущей — "
-                    f"сайт игнорирует PRICEPAGE, останавливаю пагинацию"
+                self.partial_reason = (
+                    f"страница {page} повторила предыдущую; полнота выдачи не подтверждена"
                 )
                 return raw_row_count, False
             prev_page_hash = page_hash
@@ -419,12 +432,16 @@ class SamoTourEngine(BaseEngine):
 
             new_on_page = 0
             for row in data_rows:
+                # Для продвижения диапазона нужна цена каждой строки сайта,
+                # включая предложения, которые позже исключат бизнес-фильтры.
+                source_price = self._row_price_for_cursor(row, col_map, params)
+                raw_observed = getattr(self, "_raw_observed_max_price", None)
+                if source_price is not None and (raw_observed is None or source_price > raw_observed):
+                    self._raw_observed_max_price = source_price
                 offer = self._parse_single_row(row, col_map, criteria, full_url)
                 if not offer:
                     continue
-                raw_observed = getattr(self, "_raw_observed_max_price", None)
-                if raw_observed is None or offer.price > raw_observed:
-                    self._raw_observed_max_price = offer.price
+                cursor_price = self._price_for_cursor(offer, params)
                 if discovered_hotel_keys is not None and criteria.hotel_name_filter:
                     hotel_key = str((offer.raw_metadata or {}).get("hotelKey") or "").strip()
                     if hotel_key and is_hotel_match(criteria.hotel_name_filter, offer.hotel_name):
@@ -433,8 +450,8 @@ class SamoTourEngine(BaseEngine):
                     continue
 
                 observed = getattr(self, "_observed_max_price", None)
-                if observed is None or offer.price > observed:
-                    self._observed_max_price = offer.price
+                if observed is None or cursor_price > observed:
+                    self._observed_max_price = cursor_price
 
                 key = self._offer_key(offer)
                 if key in seen_keys:
@@ -461,6 +478,42 @@ class SamoTourEngine(BaseEngine):
             await asyncio.sleep(get_config().samo_page_delay_sec)
 
         return raw_row_count, True
+
+    def _row_price_for_cursor(
+        self, row: Tag, col_map: Dict[str, int], params: Dict[str, Any]
+    ) -> Optional[float]:
+        """Исходная цена строки до отбора отеля, программы и тарифа."""
+        cells = row.find_all("td")
+        price_cell = row.find("td", class_=re.compile(r"td_price|price", re.I))
+        price_index = col_map.get("price")
+        if not price_cell and price_index is not None and price_index < len(cells):
+            price_cell = cells[price_index]
+        if not price_cell:
+            return None
+        requested = {"1": "RUB", "2": "USD"}.get(str(params.get("CURRENCY", "")))
+        amount, currency = clean_price(price_cell.get_text(strip=True), default_currency=requested or "RUB")
+        if amount <= 0:
+            return None
+        if requested and currency != requested:
+            raise SourceSearchError(
+                f"{self.operator_name}: валюта цены {currency} не совпадает с валютой поиска "
+                f"{requested}; полнота результата не гарантирована"
+            )
+        return amount
+
+    def _price_for_cursor(self, offer: TourOffer, params: Dict[str, Any]) -> float:
+        """Цена в валюте диапазона SAMO, до пересчёта для отчёта."""
+        source_price = offer.raw_metadata.get("_source_price")
+        source_currency = offer.raw_metadata.get("_source_currency")
+        requested_currency = {"1": "RUB", "2": "USD"}.get(str(params.get("CURRENCY", "")))
+        if source_price is None:
+            raise SourceSearchError(f"{self.operator_name}: неизвестна исходная цена для обхода диапазонов")
+        if requested_currency and source_currency != requested_currency:
+            raise SourceSearchError(
+                f"{self.operator_name}: валюта цены {source_currency} не совпадает с валютой поиска "
+                f"{requested_currency}; полнота результата не гарантирована"
+            )
+        return float(source_price)
 
     @staticmethod
     def _offer_key(offer: TourOffer) -> Tuple:
@@ -601,7 +654,7 @@ class SamoTourEngine(BaseEngine):
         # Прямой поиск по классам ячеек TD (специфичные классы Samo)
         hotel_td = row.find("td", class_=re.compile(r"link-hotel|hotel", re.I))
         price_td = row.find("td", class_=re.compile(r"td_price|price", re.I))
-        tour_td = row.find("td", class_=re.compile(r"tour", re.I))
+        tour_td = row.find("td", class_="tour")
         date_td = row.find("td", class_=re.compile(r"sortie|date", re.I))
         type_price_td = row.find("td", class_=re.compile(r"type_price", re.I))
 
@@ -612,9 +665,17 @@ class SamoTourEngine(BaseEngine):
 
         # 2. Цена
         raw_price = price_td.get_text(strip=True) if price_td else get_col_text("price")
-        price_val, currency_str = clean_price(raw_price)
+        from urllib.parse import parse_qs, urlparse
+        query_currency = parse_qs(urlparse(full_url).query).get("CURRENCY", [None])[0]
+        if query_currency is None:
+            query_currency = self.config.default_params.get("CURRENCY")
+        if query_currency is None:
+            query_currency = "1" if criteria.currency.value == "RUB" else "2"
+        default_currency = {"1": "RUB", "2": "USD"}.get(str(query_currency), "RUB")
+        price_val, currency_str = clean_price(raw_price, default_currency=default_currency)
         if price_val <= 0:
             return None
+        source_price = price_val
 
         # Умножаем цену на количество туристов, если движок возвращает цену за 1/2 DBL
         if self.config.is_per_person:
@@ -656,6 +717,13 @@ class SamoTourEngine(BaseEngine):
 
         # 7. Название тура
         raw_tour = tour_td.get_text(strip=True) if tour_td else get_col_text("tour_name", "Стандартный тур")
+        if (
+            self.operator_id == "space_travel"
+            and criteria.destination_country.casefold() in {"мальдивы", "maldives"}
+            and criteria.hotel_only
+            and not raw_tour.casefold().startswith("мальдивы: наземное обслуживание")
+        ):
+            return None
 
         # 8. Нормализованный отель и атрибуты
         norm_hotel = normalize_hotel_name(raw_hotel)
@@ -720,7 +788,8 @@ class SamoTourEngine(BaseEngine):
             ),
             url=offer_url,
             parsed_at=datetime.now(),
-            raw_metadata={**class_meta, "raw_meal": raw_meal},
+            raw_metadata={**class_meta, "raw_meal": raw_meal,
+                          "_source_price": source_price, "_source_currency": currency_str},
         )
 
     def _parse_date(self, date_str: str, class_date: Optional[str]) -> Optional[date]:

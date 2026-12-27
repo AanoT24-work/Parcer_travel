@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Главная точка входа CLI для Travel Tour Parser & Price Comparison Bot."""
-import sys
+"""Командная точка входа Travel Parser."""
+
 from travel_parser.cli import app
 
 if __name__ == "__main__":

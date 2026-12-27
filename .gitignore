@@ -1,15 +1,22 @@
 # Secrets and local configuration
 .env
+.env.*
+!.env.example
 config.yaml
+config.yaml.*
+backups/
 BOT_DOCUMENTATION.md
 УПРАВЛЕНИЕ_СЕРВЕРОМ.md
 
 # Python and test artifacts
-.venv/
+.venv*/
 __pycache__/
 *.py[cod]
 *.egg-info/
 .pytest_cache/
+.ruff_cache/
+build/
+build_verify/
 .coverage
 htmlcov/
 
@@ -36,4 +43,5 @@ test-results/
 *.xlsx
 *.xls
 *.html
+!tests/fixtures/*.html
 *.png

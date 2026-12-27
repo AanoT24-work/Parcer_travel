@@ -1,10 +1,23 @@
 from datetime import date
+from types import SimpleNamespace
 
 import pytest
 
 from travel_parser.domain.models import OperatorConfig, SearchCriteria
-from travel_parser.engines.panteon_engine import PanteonCanaryEngine
+from travel_parser.engines.panteon_engine import PanteonCanaryEngine, _is_selected_maldives_program
 from travel_parser.exceptions import SourceSearchError
+from travel_parser.utils.http_client import ResilientHttpClient
+
+
+@pytest.mark.parametrize("name, expected", [
+    ("Наземное обслуживание. Основные цены.", True),
+    ("Наземное обслуживание. Отели Deluxe.", True),
+    ("Наземное обслуживание. Adaaran, Furaveri, Sun Siyam, Villa Hotels.", True),
+    ("Для расчёта сплитов (без трансфера)", False),
+    ("Промо. Наземное обслуживание. Основные цены.", False),
+])
+def test_selects_only_requested_maldives_programs(name, expected):
+    assert _is_selected_maldives_program(name) is expected
 
 
 def engine():
@@ -18,6 +31,35 @@ def engine():
         ),
         http_client=None,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("statuses, expected_calls, expected_status", [
+    ([500, 500, 500, 200], 4, 200),
+    ([500, 503, 429, 500, 200], 4, 500),
+    ([400, 200], 1, 400),
+])
+async def test_panteon_retries_transient_http_errors(monkeypatch, statuses, expected_calls, expected_status):
+    class Transport:
+        calls = 0
+
+        async def get(self, *args, **kwargs):
+            status = statuses[self.calls]
+            self.calls += 1
+            return SimpleNamespace(status_code=status, headers={})
+
+    async def no_wait(delay):
+        pass
+
+    transport = Transport()
+    client = ResilientHttpClient()
+    monkeypatch.setattr(client, "get_async_client", lambda: transport)
+    subject = engine()
+    subject.http_client = client
+    monkeypatch.setattr("travel_parser.utils.http_client.asyncio.sleep", no_wait)
+    response = await subject._fetch_search("https://example.com", params={}, headers={})
+    assert transport.calls == expected_calls
+    assert response.status_code == expected_status
 
 
 def item(with_flight=False):
@@ -41,6 +83,52 @@ def item(with_flight=False):
     }
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("after_success", [False, True])
+@pytest.mark.parametrize("failure", ["bad JSON", "bad structure", "HTTP failure"])
+async def test_invalid_panteon_response_is_not_reported_as_complete(monkeypatch, after_success, failure):
+    class Response:
+        status_code = 200
+
+        def __init__(self, valid):
+            self.valid = valid
+
+        def json(self):
+            if not self.valid:
+                if failure == "bad JSON":
+                    raise ValueError(failure)
+                return {"error": failure}
+            result = item()
+            result['Services'][0]['Hotel']['Key'] = 1
+            return {"Result": [result]}
+
+    class Client:
+        async def fetch_get(self, url, params=None, **kwargs):
+            valid = after_success and params['PageNumber'] == 1
+            if not valid and failure == "HTTP failure":
+                raise SourceSearchError(failure)
+            return Response(valid)
+
+    async def no_wait(delay):
+        pass
+
+    monkeypatch.setattr("travel_parser.engines.panteon_engine.asyncio.sleep", no_wait)
+    config = OperatorConfig(
+        id="panteon", name="Panteon", role="competitor", engine_type="panteon_canary",
+        base_url="https://example.com", state_id_map={"Мальдивы": "960"},
+        town_from_id_map={"Без перелета": "-1"}, default_params={"Tours": "100004549"},
+    )
+    subject = PanteonCanaryEngine(config, Client())
+    criteria = SearchCriteria(checkin_date_from=date(2026, 10, 1), nights_from=7, max_pages=3)
+    if after_success:
+        offers = await subject.search(criteria)
+        assert len(offers) == 1
+        assert subject.partial_reason
+    else:
+        with pytest.raises(SourceSearchError):
+            await subject.search(criteria)
+
+
 def test_panteon_uses_actual_date_and_nights_and_rejects_flight():
     criteria = SearchCriteria(checkin_date_from=date(2026, 10, 1), nights_from=7, nights_to=7)
     offers = engine()._parse_item_to_offers(item(), criteria, "USD")
@@ -48,6 +136,7 @@ def test_panteon_uses_actual_date_and_nights_and_rejects_flight():
     assert offers[0].checkin_date == date(2026, 10, 1)
     assert offers[0].nights == 7
     assert offers[0].includes_flight is False
+    assert offers[0].places_status is None
     assert engine()._parse_item_to_offers(item(with_flight=True), criteria, "USD") == []
 
 
@@ -204,13 +293,13 @@ async def test_panteon_resolves_normalized_hotel_name_to_server_filter():
         role="competitor",
         engine_type="panteon_canary",
         base_url="https://example.com/api",
-        state_id_map={"РњР°Р»СЊРґРёРІС‹": "960"},
-        town_from_id_map={"РњРѕСЃРєРІР°": "-1"},
+        state_id_map={"Мальдивы": "960"},
+        town_from_id_map={"Москва": "-1"},
         default_params={"Tours": "100004550"},
     )
     search = SearchCriteria(
-        destination_country="РњР°Р»СЊРґРёРІС‹",
-        departure_city="РњРѕСЃРєРІР°",
+        destination_country="Мальдивы",
+        departure_city="Москва",
         checkin_date_from=date(2026, 10, 1),
         nights_from=7,
         nights_to=7,
@@ -219,12 +308,14 @@ async def test_panteon_resolves_normalized_hotel_name_to_server_filter():
     )
     client = HotelDiscoveryClient()
 
-    offers = await PanteonCanaryEngine(config, client).search(search)
+    subject = PanteonCanaryEngine(config, client)
+    offers = await subject.search(search)
 
     assert client.calls[0].get("Hotel") is None
     assert client.calls[1]["Hotel"] == [17508]
     assert len(offers) == 1
     assert offers[0].hotel_name == "Kandima Maldives"
+    assert "лимит 1 страниц" in subject.partial_reason
 
 
 class PagedResponse:

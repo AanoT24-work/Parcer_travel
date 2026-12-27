@@ -1,5 +1,4 @@
 """Генератор аналитических отчетов Excel с использованием OpenPyXL с форматированием и KPI-дашбордами."""
-from datetime import datetime
 from pathlib import Path
 from typing import List, Optional
 from urllib.parse import urlparse
@@ -98,14 +97,7 @@ class ExcelReportExporter:
         # 1. Матрица сравнения — главный лист, идёт первым
         if comparisons:
             # В отчёт не попадают строки с минимальной разницей вне ±28%.
-            filtered_comparisons = [
-                c for c in comparisons
-                if c.employer_price is not None
-                and (
-                    (min_diff := self._min_displayed_difference(c)) is None
-                    or abs(min_diff) <= 0.28
-                )
-            ]
+            filtered_comparisons = self.visible_comparisons(comparisons)
             excluded_comparisons = [
                 c for c in comparisons
                 if c.employer_price is not None
@@ -128,6 +120,18 @@ class ExcelReportExporter:
         wb.save(file_path)
         logger.info(f"Excel report successfully written to {file_path}")
         return file_path
+
+    @staticmethod
+    def visible_comparisons(comparisons: List[PriceComparisonRow]) -> List[PriceComparisonRow]:
+        """Строки, которые попадают на лист сравнения после фильтра ±28%."""
+        return [
+            row for row in comparisons
+            if row.employer_price is not None
+            and (
+                (min_diff := ExcelReportExporter._min_displayed_difference(row)) is None
+                or abs(min_diff) <= 0.28
+            )
+        ]
 
     @staticmethod
     def _min_displayed_difference(row: PriceComparisonRow) -> Optional[float]:
@@ -408,7 +412,6 @@ class ExcelReportExporter:
         # Записываем маппинг колонок конкурентов (где начинается их группа цен)
         comp_price_cols = {}
         for name in competitor_names:
-            start_col = current_col
             
             ws.cell(row=5, column=current_col, value=name).font = BOLD_FONT
             ws.cell(row=5, column=current_col).alignment = Alignment(horizontal="center")
@@ -436,7 +439,6 @@ class ExcelReportExporter:
         ws.column_dimensions[get_column_letter(current_col)].width = 2
         current_col += 1
 
-        diff_start_col = current_col
         comp_diff_cols = {}
         for name in competitor_names:
             ws.merge_cells(start_row=5, start_column=current_col, end_row=5, end_column=current_col+1)
@@ -470,7 +472,7 @@ class ExcelReportExporter:
             c1.font = BOLD_FONT
             
             # 2. ROOM
-            c2 = ws.cell(row=row_idx, column=2, value=row_data.room_type_employer or "-")
+            ws.cell(row=row_idx, column=2, value=row_data.room_type_employer or "-")
             
             # 3. MEAL
             c3 = ws.cell(row=row_idx, column=3, value=row_data.meal_type)
@@ -484,12 +486,9 @@ class ExcelReportExporter:
             c5 = ws.cell(row=row_idx, column=5)
             if row_data.employer_all_offers:
                 emp_best_offer = min(row_data.employer_all_offers, key=lambda o: o.price_rub)
-                emp_worst_offer = max(row_data.employer_all_offers, key=lambda o: o.price_rub)
                 emp_price = emp_best_offer.price
-                emp_max = emp_worst_offer.price
             else:
                 emp_price = 0.0
-                emp_max = 0.0
             
             if row_data.employer_offer:
                 c5.value = emp_price

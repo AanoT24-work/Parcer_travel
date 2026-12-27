@@ -17,6 +17,16 @@ from travel_parser.services.normalizer import (
 )
 
 
+def _is_selected_maldives_program(name: str) -> bool:
+    """Три программы наземного обслуживания из инструкции заказчика."""
+    normalized = " ".join(name.casefold().split())
+    return normalized.startswith("наземное обслуживание.") and any(
+        value in normalized for value in (
+            "основные цены", "отели deluxe", "adaaran, furaveri, sun siyam"
+        )
+    )
+
+
 class PanteonCanaryEngine(BaseEngine):
     """Движок для туроператора Пантеон на базе REST API Megatec MasterTour Canary.
     
@@ -26,6 +36,11 @@ class PanteonCanaryEngine(BaseEngine):
     - Ранние страницы могут дублироваться (API вычисляет туры асинхронно)
     - Остановка: когда 3 подряд страницы не дают новых уникальных туров
     """
+
+    async def _fetch_search(self, url: str, *, params: dict, headers: dict):
+        return await self.http_client.fetch_get(
+            url, params=params, headers=headers, timeout=self.config.timeout_sec
+        )
 
     async def check_health(self) -> bool:
         """Проверка доступности API Panteon Canary."""
@@ -41,18 +56,26 @@ class PanteonCanaryEngine(BaseEngine):
 
     async def search(self, criteria: SearchCriteria) -> List[TourOffer]:
         """Запрос к API Panteon Canary с пагинацией и дедупликацией туров по Key."""
+        self.partial_reason = None
         self.logger.info(f"Querying Panteon Canary API for {criteria.destination_country}")
 
         country_id_str = self.config.state_id_map.get(criteria.destination_country)
         if not country_id_str:
             raise ValueError(f"Destination country '{criteria.destination_country}' is not supported by operator {self.operator_name}")
         country_key = int(country_id_str)
-        dep_city_key = int(
-            self.config.town_from_id_map.get(
-                criteria.departure_city,
-                self.config.town_from_id_map.get("Москва", "-1")
-            )
+        # При сравнении наземных цен направляем Panteon в режим «без перелёта».
+        # Ключ Москвы возвращает пакетные туры с авиаперелётом, а не наземные цены.
+        departure_key = (
+            self.config.town_from_id_map.get("Без перелета")
+            if criteria.hotel_only
+            else None
         )
+        if departure_key is None:
+            departure_key = self.config.town_from_id_map.get(
+                criteria.departure_city,
+                self.config.town_from_id_map.get("Москва", "-1"),
+            )
+        dep_city_key = int(departure_key)
 
         end_date = criteria.checkin_date_to or criteria.checkin_date_from
         search_dates = []
@@ -126,9 +149,7 @@ class PanteonCanaryEngine(BaseEngine):
         if criteria.hotel_name_filter:
             discovery_params = {**base_params, "PageNumber": 1}
             discovery_params.pop("Hotel", None)
-            discovery = await self.http_client.fetch_get(
-                search_url, params=discovery_params, headers=headers, timeout=self.config.timeout_sec
-            )
+            discovery = await self._fetch_search(search_url, params=discovery_params, headers=headers)
             if discovery.status_code != 200:
                 raise SourceSearchError(
                     f"Panteon: HTTP {discovery.status_code} при поиске ключа отеля"
@@ -151,8 +172,8 @@ class PanteonCanaryEngine(BaseEngine):
                 )
             else:
                 message = (
-                    f"Panteon: ?? ??????? ????? ID ????? ?{criteria.hotel_name_filter}?. "
-                    "????????? ???????? ?????."
+                    f"Panteon: не удалось найти ID отеля «{criteria.hotel_name_filter}». "
+                    "Проверьте название отеля."
                 )
                 self.logger.error(message)
                 raise SourceSearchError(message)
@@ -162,9 +183,7 @@ class PanteonCanaryEngine(BaseEngine):
             # конкретной даты и выбираем программы, которые API само помечает land-only.
             discovery_params = {**base_params, "PageNumber": 1}
             discovery_params.pop("Tour", None)
-            discovery = await self.http_client.fetch_get(
-                search_url, params=discovery_params, headers=headers, timeout=self.config.timeout_sec
-            )
+            discovery = await self._fetch_search(search_url, params=discovery_params, headers=headers)
             if discovery.status_code != 200:
                 raise SourceSearchError(f"Panteon: HTTP {discovery.status_code} при поиске наземных программ")
             discovery_data = discovery.json()
@@ -177,10 +196,14 @@ class PanteonCanaryEngine(BaseEngine):
                     or program.get("IsRouteServices") is False
                 )
                 and not looks_like_promo(program.get("Name"))
+                and (
+                    criteria.destination_country.casefold() not in {"мальдивы", "maldives"}
+                    or _is_selected_maldives_program(program.get("Name") or "")
+                )
             ]
             if not land_programs:
                 raise SourceSearchError(
-                    "Panteon не сообщил ни одной актуальной программы IsLandOnly для этих параметров"
+                    "Panteon не сообщил ни одной подходящей программы наземного обслуживания"
                 )
             base_params["Tour"] = land_programs
             self.logger.info(f"Panteon: найдены актуальные land-only программы: {land_programs}")
@@ -202,11 +225,8 @@ class PanteonCanaryEngine(BaseEngine):
             for page in range(1, max_pages + 1):
                 query_params = {**base_params, "PageNumber": page}
 
-                resp = await self.http_client.fetch_get(
-                    search_url, 
-                    params=query_params, 
-                    headers=headers,
-                    timeout=self.config.timeout_sec
+                resp = await self._fetch_search(
+                    search_url, params=query_params, headers=headers
                 )
                 if resp.status_code != 200:
                     raise SourceSearchError(
@@ -215,9 +235,14 @@ class PanteonCanaryEngine(BaseEngine):
 
                 try:
                     data = resp.json()
+                    if not isinstance(data, dict) or not isinstance(data.get("Result"), list):
+                        raise ValueError("отсутствует список Result")
                 except Exception as e:
-                    self.logger.error(f"Panteon JSON parse error on page {page}: {e}")
-                    break
+                    reason = f"некорректный ответ Panteon на странице {page}: {e}"
+                    if not all_offers:
+                        raise SourceSearchError(reason) from e
+                    self.partial_reason = reason
+                    return all_offers
 
                 # Проверка на WrongDirection — неправильное направление
                 additional = data.get("AdditionalInfo") or {}
@@ -228,7 +253,7 @@ class PanteonCanaryEngine(BaseEngine):
                     )
 
                 results = data.get("Result")
-                if not results or not isinstance(results, list) or len(results) == 0:
+                if not results:
                     self.logger.info(
                         f"Panteon: empty page {page}, stopping (total: {len(all_offers)})."
                     )
@@ -282,8 +307,9 @@ class PanteonCanaryEngine(BaseEngine):
                 if new_raw_count == 0:
                     consecutive_no_new += 1
                     if consecutive_no_new >= 3:
-                        self.logger.info(
-                            f"Panteon: 3 consecutive pages with no new tours. Stopping at page {page}."
+                        self.partial_reason = (
+                            f"три страницы подряд не содержат новых туров (страница {page}); "
+                            "полнота выдачи не подтверждена"
                         )
                         break
                 else:
@@ -291,13 +317,25 @@ class PanteonCanaryEngine(BaseEngine):
 
                 # Пауза между запросами
                 await asyncio.sleep(0.5)
-
-            self.logger.info(f"Panteon search complete: {len(all_offers)} unique offers collected.")
+            else:
+                self.partial_reason = (
+                    f"достигнут лимит {max_pages} страниц; полнота выдачи не подтверждена"
+                )
+            self.logger.info(f"Panteon: собрано {len(all_offers)} предложений.")
             return all_offers
 
-        except SourceSearchError:
-            raise
+        except asyncio.CancelledError:
+            if not all_offers:
+                raise
+            self.partial_reason = "достигнут общий лимит времени поиска"
+            return all_offers
         except Exception as err:
+            if all_offers:
+                self.partial_reason = f"Panteon: поиск прерван после получения части предложений: {err}"
+                self.logger.warning("Panteon: ошибка поиска: {}", err)
+                return all_offers
+            if isinstance(err, SourceSearchError):
+                raise
             raise SourceSearchError(f"Panteon Canary search error: {err}") from err
 
     def _parse_item_to_offers(
@@ -430,7 +468,7 @@ class PanteonCanaryEngine(BaseEngine):
                 nights=actual_nights,
                 room_type=raw_room,
                 meal_type=meal_type,
-                places_status="Есть",
+                places_status=None,
                 price=display_price,
                 currency=display_currency,
                 price_rub=price_rub,
@@ -446,7 +484,7 @@ class PanteonCanaryEngine(BaseEngine):
 
         if criteria.hotel_name_filter and not offers:
             raise SourceSearchError(
-                f"Panteon: ??? ????? ?{criteria.hotel_name_filter}? ??? ??????????? ??? ????? ????????? ?????."
+                f"Panteon: для отеля «{criteria.hotel_name_filter}» не найдено подходящих предложений."
             )
 
         return offers

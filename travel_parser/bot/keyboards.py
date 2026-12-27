@@ -20,6 +20,24 @@ def get_country_keyboard() -> InlineKeyboardMarkup:
     ]
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
+
+def get_start_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🔎 Новый поиск", callback_data="new_search")],
+    ])
+
+
+def get_running_keyboard(run_id: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="⏹ Остановить поиск", callback_data=f"stop_run:{run_id}")],
+    ])
+
+
+def get_number_keyboard(field: str, values: tuple[int, ...]) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=str(value), callback_data=f"{field}_{value}") for value in values],
+    ])
+
 def get_departure_city_keyboard(cities: List[str]) -> InlineKeyboardMarkup:
     """Клавиатура для выбора города отправления из списка доступных городов нанимателя."""
     buttons = []
@@ -34,7 +52,7 @@ def get_departure_city_keyboard(cities: List[str]) -> InlineKeyboardMarkup:
 def get_skip_keyboard() -> InlineKeyboardMarkup:
     """Клавиатура для пропуска необязательного шага."""
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="➡️ Пропустить", callback_data="skip_step")]
+        [InlineKeyboardButton(text="🏨 Все отели", callback_data="skip_step")]
     ])
 
 def get_confirm_keyboard() -> InlineKeyboardMarkup:

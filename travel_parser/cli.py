@@ -2,8 +2,7 @@
 import asyncio
 import sys
 from datetime import date, datetime
-from pathlib import Path
-from typing import List, Optional
+from typing import Optional
 import typer
 from rich.console import Console
 from rich.panel import Panel
@@ -12,7 +11,6 @@ from rich.table import Table
 from travel_parser.config import AppConfig, get_config
 from travel_parser.domain.models import SearchCriteria
 from travel_parser.orchestrator import TravelParserOrchestrator
-from travel_parser.services.normalizer import load_mappings
 from travel_parser.utils.logger import setup_logger
 
 app = typer.Typer(
@@ -38,7 +36,7 @@ def _parse_cli_date(value: str) -> date:
 def run_command(
     country: str = typer.Option("Мальдивы", "--country", "-c", help="Страна назначения"),
     city: str = typer.Option("Москва", "--city", help="Город вылета"),
-    checkin: str = typer.Option("01.09.2026", "--checkin", "-d", help="Дата заезда (ДД.ММ.ГГГГ)"),
+    checkin: str = typer.Option(..., "--checkin", "-d", help="Дата заезда (ДД.ММ.ГГГГ)"),
     checkin_end: Optional[str] = typer.Option(None, "--checkin-end", help="Конечная дата диапазона заезда"),
     nights: int = typer.Option(7, "--nights", "-n", help="Количество ночей"),
     adults: int = typer.Option(2, "--adults", "-a", help="Количество взрослых"),

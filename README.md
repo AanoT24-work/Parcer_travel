@@ -44,6 +44,10 @@ TRAVEL_PARSER_TWO_CAPTCHA_API_KEY=<optional-key>
 
 Файлы `.env` и `config.yaml` содержат локальные настройки и исключены из Git.
 
+Параметр `verify_ssl: true` включает проверку HTTPS-сертификатов для HTTP-запросов
+и браузера Playwright. При ошибке сертификата проверьте дату компьютера и цепочку
+сертификатов источника; не отключайте проверку без необходимости.
+
 ## Использование
 
 Посмотреть доступные команды:
@@ -67,7 +71,7 @@ python main.py list-operators
 Запустить сбор и создать Excel-отчёт:
 
 ```powershell
-python main.py run --country "Мальдивы" --city "Москва" --checkin 01.09.2026 --nights 7
+python main.py run --country "Мальдивы" --city "Москва" --checkin 15.01.2027 --nights 7
 ```
 
 Ограничить поиск конкретным отелем или операторами:
@@ -93,10 +97,13 @@ python -m pytest
 ## Конфигурация
 
 - [`config.example.yaml`](config.example.yaml) — шаблон параметров приложения и операторов.
+- [`travel_parser/default_operators.yaml`](travel_parser/default_operators.yaml) — встроенные настройки источников. Чтобы изменить их для своего запуска, добавьте раздел `operators` в `config.yaml`.
 - [`.env.example`](.env.example) — шаблон переменных окружения.
 - [`mappings.yaml`](mappings.yaml) — правила нормализации названий.
 - [`BOT_DOCUMENTATION.md`](BOT_DOCUMENTATION.md) — описание Telegram-бота.
 - [`DEPLOYMENT.md`](DEPLOYMENT.md) — развертывание на VPS и в Docker.
+
+Проверка кода выполняется командой `python -m ruff check travel_parser tests scripts main.py`. Ruff устанавливается вместе с зависимостями для разработки.
 
 ## Публикация на GitHub
 

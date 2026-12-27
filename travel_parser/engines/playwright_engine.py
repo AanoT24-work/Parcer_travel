@@ -10,10 +10,12 @@ from pathlib import Path
 from typing import List, Optional
 
 from bs4 import BeautifulSoup
+from playwright.async_api import Error as PlaywrightError
 
 from travel_parser.domain.models import SearchCriteria, TourOffer
 from travel_parser.engines.base import BaseEngine
 from travel_parser.engines.samo_engine import SamoTourEngine
+from travel_parser.utils.http_client import GET_MAX_ATTEMPTS, is_temporary_http_status
 from travel_parser.config import get_config
 from travel_parser.utils.captcha_solver import TwoCaptchaImageSolver
 from travel_parser.utils.http_client import ResilientHttpClient
@@ -67,6 +69,7 @@ class PlaywrightSamoEngine(BaseEngine):
 
     async def search(self, criteria: SearchCriteria) -> List[TourOffer]:
         """Поиск туров через headless Chromium с разбивкой по диапазонам цен."""
+        self.partial_reason = None
         all_offers: List[TourOffer] = []
         seen_keys: set = set()
 
@@ -159,6 +162,11 @@ class PlaywrightSamoEngine(BaseEngine):
                     )
 
 
+        except asyncio.CancelledError:
+            if not all_offers:
+                raise
+            self.partial_reason = "достигнут общий лимит времени поиска"
+            return all_offers
         except Exception as exc:
             raise SourceSearchError(f"[Playwright] Search failed for {self.operator_name}: {exc}") from exc
 
@@ -200,7 +208,7 @@ class PlaywrightSamoEngine(BaseEngine):
                         "AppleWebKit/537.36 (KHTML, like Gecko) "
                         "Chrome/124.0.0.0 Safari/537.36"
                     ),
-                    ignore_https_errors=True,
+                    ignore_https_errors=not self.http_client.verify_ssl,
                     locale="ru-RU",
                 )
                 self.logger.info(
@@ -262,7 +270,7 @@ class PlaywrightSamoEngine(BaseEngine):
                 params["PRICEPAGE"] = str(page_number)
                 url = f"{self.config.base_url}?{urlencode(params)}"
                 self.logger.debug(f"[Playwright] Fetching ${cost_min}-${cost_max}, page {page_number}")
-                await page.goto(url, wait_until="domcontentloaded", timeout=45_000)
+                await self._navigate_with_retries(page, url)
                 captcha_seen = await page.locator("form#captchaForm").count() > 0
                 if captcha_seen and not await self._solve_browser_captcha_if_needed(page):
                     raise SourceSearchError("Russian Express: CAPTCHA не принята после 3 попыток")
@@ -272,7 +280,9 @@ class PlaywrightSamoEngine(BaseEngine):
                         self.logger.warning(f"[Playwright] No results for ${cost_min}-${cost_max}")
                     break
                 if table_html == previous_html:
-                    self.logger.warning("[Playwright] Повтор страницы: пагинация остановлена")
+                    self.partial_reason = (
+                        f"страница {page_number} повторила предыдущую; полнота выдачи не подтверждена"
+                    )
                     break
                 previous_html = table_html
 
@@ -306,6 +316,27 @@ class PlaywrightSamoEngine(BaseEngine):
             await page.close()
 
         return offers
+
+    async def _navigate_with_retries(self, page, url: str) -> None:
+        for attempt in range(1, GET_MAX_ATTEMPTS + 1):
+            try:
+                response = await page.goto(url, wait_until="domcontentloaded", timeout=45_000)
+            except PlaywrightError as error:
+                if attempt == GET_MAX_ATTEMPTS:
+                    raise
+                reason = str(error)
+            else:
+                if response is None or response.status < 400:
+                    return
+                if not is_temporary_http_status(response.status) or attempt == GET_MAX_ATTEMPTS:
+                    raise SourceSearchError(f"{self.operator_name}: HTTP {response.status}")
+                reason = f"HTTP {response.status}"
+            delay = 2 ** attempt
+            self.logger.warning(
+                "[Playwright] {}: {}, попытка {}/{}, повтор через {} сек.",
+                self.operator_name, reason, attempt, GET_MAX_ATTEMPTS, delay,
+            )
+            await asyncio.sleep(delay)
 
     async def _solve_browser_captcha_if_needed(self, page) -> bool:
         """Решает текстовую CAPTCHA в той же browser-сессии Russian Express.
@@ -394,7 +425,7 @@ class PlaywrightSamoEngine(BaseEngine):
                 if any(p in page_text.lower() for p in no_data_phrases):
                     self.logger.debug("[Playwright] 'No data' message detected — stopping wait.")
                     return None
-            except Exception as e:
+            except Exception:
                 pass
 
             await asyncio.sleep(poll_interval_ms / 1000)

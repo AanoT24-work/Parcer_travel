@@ -1,15 +1,18 @@
 """Оффлайн-регрессия парсера SAMO на сохранённой странице выдачи.
 
-Тесты не ходят в сеть: они гоняют парсер по файлу test_grouped.html.
+Тесты не ходят в сеть: они используют очищенный образец выдачи из tests/fixtures.
 Это позволяет проверять разбор и дедупликацию, не нагружая сайты операторов.
 
 Чтобы добавить новую страницу для проверки: сохраните HTML выдачи
-любого оператора рядом с проектом и допишите его в SAMPLE_FILES.
+любого оператора в tests/fixtures, удалите личные данные и допишите его в SAMPLE_FILES.
 """
+import asyncio
 from datetime import date
 from pathlib import Path
 
 import pytest
+import requests
+from bs4 import BeautifulSoup
 
 from travel_parser.domain.enums import Currency
 from travel_parser.domain.models import OperatorConfig, SearchCriteria
@@ -22,8 +25,7 @@ from travel_parser.services.normalizer import (
 )
 from travel_parser.services.validator import offer_matches_criteria
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-SAMPLE_FILES = [PROJECT_ROOT / "test_grouped.html"]
+SAMPLE_FILES = [Path(__file__).resolve().parent / "fixtures" / "samo_sample.html"]
 
 
 def _engine() -> SamoTourEngine:
@@ -49,6 +51,85 @@ def _criteria() -> SearchCriteria:
         adults=2,
         currency="RUB",
     )
+
+
+def test_tour_name_is_not_taken_from_tour_nights_cell():
+    row = BeautifulSoup(
+        '<tr data-state="50" data-checkin="20261001" data-nights="7">'
+        '<td class="tour-nights">7</td><td class="link-hotel">Test Hotel</td>'
+        '<td class="td_price">1000 USD</td><td class="tour">Hotel only</td>'
+        '</tr>',
+        'html.parser',
+    ).tr
+    offer = _engine()._parse_single_row(row, {}, _criteria(), '')
+    assert offer is not None
+    assert offer.tour_name == 'Hotel only'
+
+
+@pytest.mark.parametrize("tour, accepted", [
+    ("Мальдивы: Наземное обслуживание SP", True),
+    ("Мальдивы: Наземное обслуживание. Динамические цены DP1", True),
+    ("Мальдивы: а/к Аэрофлот, прямой рейс", False),
+    ("Круизы на яхтах: Мальдивы", False),
+])
+def test_space_travel_selects_maldives_ground_programs(tour, accepted):
+    engine = _engine()
+    engine.config.id = "space_travel"
+    row = BeautifulSoup(
+        '<tr data-state="50" data-checkin="20261001" data-nights="7">'
+        '<td class="link-hotel">Test Hotel</td><td class="td_price">1000 USD</td>'
+        f'<td class="tour">{tour}</td></tr>',
+        'html.parser',
+    ).tr
+    assert (engine._parse_single_row(row, {}, _criteria(), '') is not None) is accepted
+
+
+@pytest.mark.asyncio
+async def test_search_returns_collected_offers_when_timeout_expires(monkeypatch):
+    engine = _engine()
+    collected_offer = object()
+
+    async def collect(params, criteria, price_range_top, seen_keys, offers):
+        offers.append(collected_offer)
+        await asyncio.sleep(10)
+
+    monkeypatch.setattr(engine, "_collect_all_price_windows", collect)
+    offers = await asyncio.wait_for(engine.search(_criteria()), timeout=0.01)
+    assert offers == [collected_offer]
+    assert "лимит времени" in engine.partial_reason
+
+
+def test_room_negation_is_not_discarded_when_matching():
+    with_pool = normalize_room_type("Deluxe Villa With Pool")
+    without_pool = normalize_room_type("Deluxe Villa Without Pool")
+    no_pool = normalize_room_type("Deluxe Villa No Pool")
+    assert without_pool == no_pool
+    assert with_pool != without_pool
+    assert room_similarity(with_pool, without_pool) == 0
+    pool_no_jacuzzi = normalize_room_type("Villa With Pool Without Jacuzzi")
+    jacuzzi_no_pool = normalize_room_type("Villa With Jacuzzi Without Pool")
+    assert pool_no_jacuzzi != jacuzzi_no_pool
+    assert room_similarity(pool_no_jacuzzi, jacuzzi_no_pool) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("has_offers", [True, False])
+async def test_network_failure_preserves_collected_offers(monkeypatch, has_offers):
+    engine = _engine()
+    collected_offer = object()
+
+    async def collect(params, criteria, price_range_top, seen_keys, offers):
+        if has_offers:
+            offers.append(collected_offer)
+        raise requests.exceptions.ContentDecodingError("bad compressed response")
+
+    monkeypatch.setattr(engine, "_collect_all_price_windows", collect)
+    if has_offers:
+        assert await engine.search(_criteria()) == [collected_offer]
+        assert "bad compressed response" in engine.partial_reason
+    else:
+        with pytest.raises(requests.exceptions.ContentDecodingError):
+            await engine.search(_criteria())
 
 
 def test_hotel_filter_uses_operator_id_and_ungrouped_mode():
@@ -116,6 +197,113 @@ async def test_silent_server_cap_is_followed_by_price_cursor_tail_queries():
 
 
 @pytest.mark.asyncio
+async def test_ruble_search_uses_source_prices_for_cursor_when_report_is_usd():
+    def row(price, room, tour):
+        return (
+            '<tr data-state="50" data-checkin="20261001" data-nights="7">'
+            f'<td class="sortie">01.10.2026</td><td>7</td>'
+            f'<td class="link-hotel">Test Hotel</td><td>{room}</td><td>BB</td>'
+            f'<td class="td_price">{price} RUB</td><td class="tour">{tour}</td></tr>'
+        )
+
+    class Response:
+        status_code = 200
+
+        def __init__(self, rows):
+            self.text = (
+                '<table class="res"><tr><th>Заезд</th><th>Ночей</th><th>Отель</th>'
+                '<th>Номер</th><th>Питание</th><th>Цена</th><th>Тур</th></tr>'
+                + ''.join(rows) + '</table>'
+            )
+
+    class Client:
+        def __init__(self):
+            self.bounds = []
+
+        async def fetch_get(self, url, params=None, **kwargs):
+            lower = int(params['COSTMIN'])
+            self.bounds.append(lower)
+            if lower == 0:
+                return Response([row(1000000, 'Standard', 'Ground'), row(2000000, 'Promo', 'SALE')])
+            if lower == 1999999:
+                return Response([row(2000000, 'Promo', 'SALE'), row(2500000, 'Deluxe', 'Ground')])
+            return Response([row(2500000, 'Deluxe', 'Ground')])
+
+    client = Client()
+    config = _engine().config.model_copy(deep=True)
+    config.default_params['CURRENCY'] = '1'
+    criteria = _criteria().model_copy(update={'currency': Currency.USD, 'usd_to_rub_rate': 100.0})
+    engine = SamoTourEngine(config, client)
+
+    results = await engine.search(criteria)
+
+    assert client.bounds == [0, 1999999, 2499999]
+    assert {offer.room_type for offer in results} == {'Standard', 'Deluxe'}
+    assert {offer.price for offer in results} == {10000.0, 25000.0}
+
+
+@pytest.mark.asyncio
+async def test_cursor_advances_past_rows_rejected_by_ground_program_filter():
+    def row(price, room, tour):
+        return (
+            '<tr data-state="50" data-checkin="20261001" data-nights="7">'
+            '<td class="sortie">01.10.2026</td><td>7</td><td class="link-hotel">Test Hotel</td>'
+            f'<td>{room}</td><td>BB</td><td class="td_price">{price} USD</td>'
+            f'<td class="tour">{tour}</td></tr>'
+        )
+
+    class Response:
+        status_code = 200
+
+        def __init__(self, rows):
+            self.text = (
+                '<table class="res"><tr><th>Заезд</th><th>Ночей</th><th>Отель</th>'
+                '<th>Номер</th><th>Питание</th><th>Цена</th><th>Тур</th></tr>'
+                + ''.join(rows) + '</table>'
+            )
+
+    class Client:
+        def __init__(self):
+            self.bounds = []
+
+        async def fetch_get(self, url, params=None, **kwargs):
+            lower = int(params['COSTMIN'])
+            self.bounds.append(lower)
+            ground = 'Мальдивы: Наземное обслуживание'
+            if lower == 0:
+                return Response([row(100, 'Standard', ground), row(200, 'Cruise', 'Круиз')])
+            if lower == 199:
+                return Response([row(200, 'Cruise', 'Круиз'), row(300, 'Deluxe', ground)])
+            return Response([row(300, 'Deluxe', ground)])
+
+    client = Client()
+    config = _engine().config.model_copy(deep=True)
+    config.id = 'space_travel'
+    config.default_params['CURRENCY'] = '2'
+    criteria = _criteria().model_copy(update={'currency': Currency.USD})
+    engine = SamoTourEngine(config, client)
+
+    results = await engine.search(criteria)
+
+    assert client.bounds == [0, 199, 299]
+    assert {offer.room_type for offer in results} == {'Standard', 'Deluxe'}
+
+
+def test_price_cursor_rejects_mismatched_response_currency():
+    from travel_parser.exceptions import SourceSearchError
+    from travel_parser.domain.models import TourOffer
+
+    offer = TourOffer(
+        operator_name='Test', operator_role='competitor', hotel_name='Hotel',
+        hotel_normalized='hotel', checkin_date=date(2026, 10, 1), nights=7,
+        price=100, price_rub=10000,
+        raw_metadata={'_source_price': 100, '_source_currency': 'USD'},
+    )
+    with pytest.raises(SourceSearchError, match='RUB'):
+        _engine()._price_for_cursor(offer, {'CURRENCY': '1'})
+
+
+@pytest.mark.asyncio
 async def test_cursor_preserves_boundary_offers_and_expensive_residences():
     base = _engine()
     class BoundaryEngine(SamoTourEngine):
@@ -157,8 +345,6 @@ def test_parenthetical_sunrise_and_sunset_cannot_merge():
 @pytest.fixture(scope="module")
 def offers():
     sample = SAMPLE_FILES[0]
-    if not sample.exists():
-        pytest.skip(f"Нет образца страницы: {sample}")
     html = sample.read_text(encoding="utf-8", errors="replace")
     # Этот набор проверяет полноту разбора HTML, а не бизнес-фильтры.
     parse_criteria = _criteria().model_copy(
@@ -166,8 +352,7 @@ def offers():
                 "checkin_date_from": date(2026, 10, 31), "checkin_date_to": date(2026, 11, 1)}
     )
     parsed = _engine().parse_html_results(html, parse_criteria)
-    if not parsed:
-        pytest.skip("Сохранённая выдача больше не содержит совместимых строк")
+    assert parsed, "Образец выдачи не удалось разобрать"
     return parsed
 
 
@@ -210,8 +395,6 @@ def test_output_prices_are_normalized_to_usd():
     usd_criteria = _criteria().model_copy(update={"currency": Currency.USD,
         "checkin_date_from": date(2026, 10, 31), "checkin_date_to": date(2026, 11, 1)})
     parsed = _engine().parse_html_results(html, usd_criteria)
-    if not parsed:
-        pytest.skip("Сохранённая выдача больше не содержит совместимых строк")
     assert parsed
     assert {offer.currency for offer in parsed} == {"USD"}
 

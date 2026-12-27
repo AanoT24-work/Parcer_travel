@@ -9,7 +9,6 @@ from urllib.parse import urlparse, parse_qs, urlunparse
 import httpx
 from bs4 import BeautifulSoup
 import hashlib
-import re
 from copy import copy
 import csv
 

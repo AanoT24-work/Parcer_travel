@@ -1,0 +1,161 @@
+- id: maldives_bonus
+  name: Мальдивес Бонус (Наниматель)
+  role: employer
+  engine_type: samo
+  base_url: https://online.maldives-bonus.ru/search_hotel
+  enabled: true
+  state_id_map:
+    Мальдивы: '50'
+    Вьетнам: '43'
+    Китай: '31'
+    Маврикий: '54'
+    Занзибар: '80'
+    Таиланд: '19'
+    Шри-Ланка: '10'
+  town_from_id_map:
+    Москва: '1'
+    Любой: '1'
+  hotel_id_map:
+    ellaidhoo by cinnamon: '75'
+  default_params:
+    DOLOAD: '1'
+    FREIGHT: '0'
+    TRANSFER: '0'
+    TOURINC: '69'
+  timeout_sec: 30.0
+  search_timeout_sec: 1200.0
+  max_retries: 3
+- id: maldiviana
+  name: Maldiviana
+  role: competitor
+  engine_type: samo
+  base_url: https://online.maldives.ru/search_hotel
+  enabled: true
+  state_id_map:
+    Мальдивы: '50'
+    Вьетнам: '43'
+    Индонезия: '69'
+    Китай: '31'
+    Маврикий: '54'
+    ОАЭ: '70'
+    Сейшельские острова: '52'
+    Таиланд: '19'
+    Шри Ланка: '10'
+  town_from_id_map:
+    Москва: '1'
+    Любой: '1'
+  hotel_id_map:
+    ellaidhoo by cinnamon: '132'
+  default_params:
+    DOLOAD: '1'
+    CURRENCY: '1'
+    COSTMIN: '0'
+    COSTMAX: '10000000'
+  timeout_sec: 30.0
+  max_retries: 3
+  continue_while_progress: true
+- id: russian_express
+  name: Russian Express
+  role: competitor
+  engine_type: samo
+  base_url: https://online.r-express.ru/search_hotel
+  enabled: true
+  state_id_map:
+    Мальдивы: '50'
+    ОАЭ: '1'
+    Турция: '9'
+    Таиланд: '15'
+    Китай: '31'
+    Сейшелы: '45'
+  town_from_id_map:
+    Москва: '2'
+    Любой: '2'
+  hotel_id_map:
+    ellaidhoo by cinnamon: '3493'
+  default_params:
+    DOLOAD: '1'
+    TOURTYPE: '28'
+  timeout_sec: 30.0
+  max_retries: 3
+- id: resort_holiday
+  name: Resort Holiday
+  role: competitor
+  engine_type: samo
+  base_url: https://search.resort-holiday.com/search_hotel
+  enabled: true
+  state_id_map:
+    Мальдивы: '50'
+    ОАЭ: '1'
+    Китай: '31'
+    Таиланд: '19'
+  town_from_id_map:
+    Владивосток: '233'
+    Москва: '2'
+  hotel_id_map:
+    ellaidhoo by cinnamon: '51'
+  default_params:
+    DOLOAD: '1'
+    PROGRAMGROUPINC: '24'
+  timeout_sec: 30.0
+  max_retries: 3
+- id: space_travel
+  name: Space Travel
+  role: competitor
+  engine_type: samo
+  base_url: https://online.space-travel.ru/search_hotel
+  enabled: true
+  state_id_map:
+    Мальдивы: '34'
+    Вьетнам: '15'
+    Китай: '28'
+    ОАЭ: '1'
+  town_from_id_map:
+    Благовещенск: '478'
+    Москва: '2'
+  hotel_id_map:
+    ellaidhoo by cinnamon: '1403'
+  default_params:
+    DOLOAD: '1'
+  timeout_sec: 30.0
+  max_retries: 3
+- id: kazunion
+  name: Kazunion Touroperator
+  role: competitor
+  engine_type: samo
+  base_url: https://online.kazunion.com/search_hotel
+  enabled: true
+  state_id_map:
+    Мальдивы: '33'
+    Вьетнам: '22'
+    Китай: '19'
+    Катар: '95'
+    Грузия: '43'
+  town_from_id_map:
+    Алматы: '849'
+    Москва: '2'
+  hotel_id_map:
+    ellaidhoo by cinnamon: '7368'
+  default_params:
+    DOLOAD: '1'
+  timeout_sec: 30.0
+  max_retries: 3
+- id: panteon
+  name: Пантеон (Panteon)
+  role: competitor
+  engine_type: panteon_canary
+  base_url: https://api.panteon.ru:9010/TourSearchOwin325
+  enabled: true
+  state_id_map:
+    Мальдивы: '960'
+    ОАЭ: '245'
+    Таиланд: '246'
+    Шри Ланка: '6267'
+    Сейшелы: '961'
+  town_from_id_map:
+    Москва: '1'
+    Без перелета: '-1'
+  default_params:
+    isFromBasket: 'false'
+    pageSize: '50'
+  timeout_sec: 30.0
+  max_retries: 3

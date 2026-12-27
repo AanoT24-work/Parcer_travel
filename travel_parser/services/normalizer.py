@@ -94,6 +94,9 @@ def normalize_room_type(raw_room: str) -> str:
     room_clean = re.sub(r"\bbeach\s*front\b|\bbeachfront\b", "beach", room_clean)
     room_clean = re.sub(r"\bover\s*water\b", "overwater", room_clean)
     room_clean = re.sub(r"\b(?:swirl\s*pool|swirlpool|whirlpool)\b", "jacuzzi", room_clean)
+    # Negation changes the meaning of an amenity: "without pool" is not
+    # interchangeable with "with pool" or an unspecified pool.
+    room_clean = re.sub(r"\bwithout\b", "no", room_clean)
     room_clean = re.sub(
         r"\b\d+\s*(?:adl|adult|adults|pax|chd|child|children)\b",
         " ",
@@ -111,7 +114,7 @@ def normalize_room_type(raw_room: str) -> str:
     noise = {
         "room", "номер", "dbl", "double", "sgl", "single", "trpl", "triple", "quad",
         "pax", "adl", "adult", "adults", "ad", "chd", "chld", "ch", "child",
-        "взр", "реб", "with", "without", "and", "the", "of", "ext", "extra",
+        "взр", "реб", "with", "and", "the", "of", "ext", "extra",
         "share", "shared", "bed", "beds", "inf", "infant",
     }
 
@@ -128,6 +131,11 @@ def normalize_room_type(raw_room: str) -> str:
 
     if not tokens:
         return "standard"
+
+    # Keep word order for negated descriptions: sorting alone would make
+    # "pool without jacuzzi" identical to "jacuzzi without pool".
+    if "no" in tokens:
+        tokens.append("neg" + "".join(tokens))
 
     return " ".join(sorted(set(tokens)))
 
@@ -336,6 +344,10 @@ def room_semantics_compatible(room_norm_a: str, room_norm_b: str) -> bool:
     tokens_b = set((room_norm_b or "").split())
     if not tokens_a or not tokens_b:
         return False
+
+    # Negated names are merged only when their normalized descriptions agree.
+    if "no" in tokens_a or "no" in tokens_b:
+        return tokens_a == tokens_b
 
     def bedroom_count(tokens: set[str]) -> Optional[int]:
         for token in tokens:

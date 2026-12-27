@@ -136,20 +136,27 @@ class TourPriceComparator:
                 candidate_set = set()
                 for token in normalized.split():
                     candidate_set.update(hotel_token_lookup[(block, token)])
-                candidates = list(candidate_set)
+                candidates = sorted(candidate_set)
             # Preserve typo-only fuzzy matching as a rare fallback, while the
             # normal path is O(candidates) rather than O(all report rows).
             if not candidates:
                 candidates = fast_lookup[block]
 
+            best_match = None
+            best_similarity = -1.0
             for matched_key in candidates:
                 parts = matched_key.split("|||")
                 c_hotel, c_room = parts[0], parts[4]
                 if not is_hotel_match(c_hotel, hotel_raw, self.similarity_threshold):
                     continue
                 if self._rooms_can_merge(hotel_norm, c_room, room_norm, cooccurrence):
-                    return matched_key
-            return None
+                    if c_room == room_norm:
+                        return matched_key
+                    similarity = room_similarity(c_room, room_norm)
+                    if similarity > best_similarity:
+                        best_similarity = similarity
+                        best_match = matched_key
+            return best_match
 
         def assign(offer: TourOffer, bucket: str) -> None:
             checkin_str = offer.checkin_date.isoformat()

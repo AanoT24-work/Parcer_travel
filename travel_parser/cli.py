@@ -174,7 +174,7 @@ def init_config_command(
 ) -> None:
     """Создание чистого файла конфигурации YAML по умолчанию."""
     cfg = AppConfig()
-    cfg.save_to_yaml(output_path)
+    cfg.save_to_yaml(output_path, include_operators=False)
     console.print(f"[bold green]✓ Файл конфигурации успешно создан:[/bold green] {output_path}")
 
 

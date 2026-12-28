@@ -94,11 +94,11 @@ class AppConfig(BaseSettings):
         cleaned_data = {k: v for k, v in data.items() if v is not None}
         return cls(**cleaned_data)
 
-    def save_to_yaml(self, path: str | Path) -> None:
+    def save_to_yaml(self, path: str | Path, *, include_operators: bool = True) -> None:
         """Экспорт текущих настроек в файл YAML."""
         p = Path(path)
         p.parent.mkdir(parents=True, exist_ok=True)
-        dump_dict = self.model_dump(mode="json")
+        dump_dict = self.model_dump(mode="json", exclude=None if include_operators else {"operators"})
         with open(p, "w", encoding="utf-8") as f:
             yaml.dump(dump_dict, f, allow_unicode=True, default_flow_style=False, sort_keys=False)
 

@@ -8,7 +8,6 @@
     Мальдивы: '50'
   town_from_id_map:
     Москва: '1'
-    Любой: '1'
   hotel_id_map:
     ellaidhoo by cinnamon: '75'
   default_params:
@@ -29,7 +28,6 @@
     Мальдивы: '50'
   town_from_id_map:
     Москва: '1'
-    Любой: '1'
   hotel_id_map:
     ellaidhoo by cinnamon: '132'
   default_params:
@@ -50,7 +48,6 @@
     Мальдивы: '50'
   town_from_id_map:
     Москва: '2'
-    Любой: '2'
   hotel_id_map:
     ellaidhoo by cinnamon: '3493'
   default_params:
@@ -67,7 +64,6 @@
   state_id_map:
     Мальдивы: '50'
   town_from_id_map:
-    Владивосток: '233'
     Москва: '2'
   hotel_id_map:
     ellaidhoo by cinnamon: '51'
@@ -85,7 +81,6 @@
   state_id_map:
     Мальдивы: '34'
   town_from_id_map:
-    Благовещенск: '478'
     Москва: '2'
   hotel_id_map:
     ellaidhoo by cinnamon: '1403'
@@ -102,7 +97,6 @@
   state_id_map:
     Мальдивы: '33'
   town_from_id_map:
-    Алматы: '849'
     Москва: '2'
   hotel_id_map:
     ellaidhoo by cinnamon: '7368'
